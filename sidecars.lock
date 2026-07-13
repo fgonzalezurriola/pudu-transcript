@@ -1,0 +1,6 @@
+# Reproducible upstream revisions used by scripts/package-sidecars.sh.
+COLAB_CLI_COMMIT=1bdb55b6dc3c6ad2300a62305140e17cb25933d6
+YT_DLP_COMMIT=d9813a3da6959662841dfb34cad0ee6c07a65d1e
+YT_DLP_VERSION=2026.07.12
+DENO_VERSION=2.8.1
+DENO_X86_64_SHA256=2d7bb6195226ac832e0bf7109a115f0af65ee69ac797a4bbde5b27a06cc242d9

@@ -1,0 +1,43 @@
+[workspace]
+members = ["."]
+resolver = "3"
+
+[workspace.package]
+edition = "2024"
+license = "MIT"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+
+# Useful restrictions for production code.
+dbg_macro = "warn"
+todo = "warn"
+unimplemented = "warn"
+
+[package]
+name = "colab-transcriber-prototype"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+base64 = "0.22.1"
+dioxus = { version = "0.7.3", features = ["desktop"] }
+futures-channel = "0.3.31"
+futures-util = "0.3.31"
+rfd = "0.17.2"
+
+[lints]
+workspace = true
+
+[patch.crates-io]
+# Dioxus pulls these crates with Linux global-shortcut support enabled. Sonda
+# does not register global shortcuts, so keep the GTK functionality without
+# requiring the optional system libxdo development package.
+muda = { path = "vendor/muda" }
+tray-icon = { path = "vendor/tray-icon" }

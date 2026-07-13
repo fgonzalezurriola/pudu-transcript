@@ -1,0 +1,13 @@
+# Rust output
+/target/
+
+# Upstream source checkouts and sidecar build products
+/.sidecar-src/
+/.sidecar-build/
+/sidecars/
+/dist/
+
+# Local editor and OS files
+.DS_Store
+*.swp
+
