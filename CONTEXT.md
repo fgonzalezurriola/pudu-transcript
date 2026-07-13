@@ -1,0 +1,198 @@
+# Sonda Domain Context
+
+## Purpose
+
+Sonda is a desktop prototype for turning one audio or video source into one Spanish plain-text transcript by running OpenAI Whisper on a disposable Google Colab GPU runtime.
+
+The prototype explores a one-click, headless Colab workflow. The user chooses a source and transcription quality; Sonda handles source preparation, runtime allocation, upload, transcription, transcript download, and cleanup.
+
+The Rust application is the current source of truth for product behavior. `transcripciones_mi.py` is the historical Colab notebook workflow from which the desktop prototype evolved; it is reference material, not the active execution path.
+
+## Glossary
+
+### Sonda
+
+The desktop application and user-facing product. Sonda is implemented with Dioxus and keeps all UI state in memory.
+
+### Transcription job
+
+One execution of the complete workflow for exactly one source and one Whisper model. A job is represented by `JobRequest` and produces either one transcript path or an error.
+
+Do not call this a batch: the current application processes one source per job.
+
+### Source
+
+The media selected for a transcription job. There are two supported source kinds:
+
+- **Local source** — an existing audio or video file selected from the computer.
+- **URL source** — one public HTTP or HTTPS media URL resolved and downloaded through yt-dlp.
+
+A URL source is not a playlist, live stream, or authenticated/private download workflow.
+
+### Prepared input
+
+The local media file that is ready to upload to Colab, together with its chosen transcript destination and any temporary-directory ownership.
+
+For a local source, the prepared input refers directly to the selected file. For a URL source, it refers to the temporary file produced by yt-dlp.
+
+### Temporary download
+
+The media downloaded for a URL source into a unique directory under the operating system's temporary directory. Sonda owns this directory and removes it after the job, including failure paths where possible.
+
+### Disposable runtime
+
+A named Google Colab runtime requested with a T4 GPU for one transcription job. Media is uploaded directly to `/content`; Google Drive is not mounted or used.
+
+The runtime must be stopped after the pipeline finishes or fails. A cleanup failure is reported as a warning because the runtime may still require manual release.
+
+### Whisper model
+
+The supported transcription quality choice. The current closed set is:
+
+- `large-v3-turbo` — shown as **Faster**; estimated at approximately 0.05 seconds of processing per second of media.
+- `large-v3` — shown as **More Accurate**; estimated at approximately 0.33 seconds of processing per second of media.
+
+The estimate is advisory. It is calculated after upload when ffprobe can determine media duration.
+
+### Transcript
+
+A UTF-8 `.txt` file containing the trimmed Spanish transcription followed by a newline.
+
+Transcript placement follows the source:
+
+- Local source: beside the selected media file, using the same stem and a `.txt` extension.
+- URL source: in the user's `Downloads` directory when `HOME` is available; otherwise in the current directory.
+
+Sonda never overwrites an existing transcript. It appends `-2`, `-3`, and so on until an available filename is found.
+
+### Stage
+
+The user-visible lifecycle position of a transcription job:
+
+1. `Queued`
+2. `DownloadingSource` — URL sources only
+3. `Allocating`
+4. `Uploading`
+5. `Installing`
+6. `Transcribing`
+7. `Downloading`
+8. `CleaningUp`
+9. `Complete` or `Failed`
+
+Stages drive progress presentation. They are not persisted and do not provide resumability.
+
+### Job event
+
+A message emitted by the job runner and reduced into the in-memory UI status. Events communicate stage changes, log lines, time estimates, and the terminal result.
+
+### Sidecar
+
+An external executable used by Sonda:
+
+- `colab` — allocates and controls the remote runtime.
+- `yt-dlp` — downloads URL sources.
+- `deno` — optional JavaScript runtime supplied to yt-dlp for extraction support.
+
+Sonda resolves each tool in this order:
+
+1. Its `SONDA_*_PATH` environment override.
+2. An adjacent `libexec` directory in a packaged distribution.
+3. `sidecars/<architecture>-<operating-system>/` during development.
+4. The user's `PATH`.
+
+On Windows, executable names use the `.exe` suffix.
+
+### Portable Linux distribution
+
+The output of `scripts/package-sidecars.sh`. It contains the Sonda binary, pinned standalone sidecars, and their required license files under `dist/sonda-x86_64-linux`.
+
+The upstream Colab CLI, yt-dlp, and Deno revisions are pinned in `sidecars.lock` for reproducible packaging.
+
+### Release archive
+
+An application-only archive produced by `scripts/release-binaries.sh` for the host computer's architecture. The current command supports an x86_64 Linux host and emits x86_64 Linux and Windows archives under `dist/releases`.
+
+Release archives do not currently bundle sidecars. Their users must provide the tools through environment overrides, an adjacent `libexec` directory, or `PATH`.
+
+## Job workflow
+
+1. Validate and prepare the selected source.
+2. For a URL source, download one eligible media item with yt-dlp.
+3. Allocate a named Colab runtime with a T4 GPU.
+4. Upload the prepared input to `/content/sonda_input.<extension>`.
+5. Probe media duration when possible and emit an estimate.
+6. Install `openai-whisper` in the disposable runtime.
+7. Execute a generated Python script that requires CUDA and transcribes in Spanish with FP16 enabled.
+8. Write the remote transcript to `/content/sonda_transcript.txt`.
+9. Download the transcript to its collision-safe local destination.
+10. Stop the Colab runtime.
+11. Remove temporary URL media.
+12. Report `Complete` with the transcript path or `Failed` with a human-readable error.
+
+## URL-source rules
+
+URL ingestion deliberately applies these restrictions:
+
+- Only complete `http://` or `https://` URLs are accepted.
+- User yt-dlp configuration is ignored.
+- Playlists are disabled.
+- Live streams are rejected.
+- Known-duration media is capped at six hours.
+- The downloaded file is capped at 2 GiB.
+- The best available audio format is preferred.
+- The URL is passed directly to the process without a shell.
+- Users are responsible for having authorization to download the media.
+
+## Product and privacy constraints
+
+- Media is uploaded to a temporary Google Colab session for processing.
+- The UI warns users not to submit sensitive, confidential, or personal media.
+- Colab authentication is a one-time external CLI operation performed with `colab whoami`.
+- A running job disables source and model changes.
+- Only the latest eight activity log entries are shown in the compact log view.
+- Missing required tools prevent a job from starting and surface setup guidance.
+
+## Prototype boundaries
+
+The following are intentionally outside the current domain:
+
+- Persistent job history or settings
+- Resume or retry after application exit
+- Multiple concurrent jobs
+- Batch transcription
+- Multiple output formats or subtitle generation
+- Language selection; transcription is fixed to Spanish
+- Editing or post-processing transcript content
+- Google Drive integration
+- Notebook-driven execution
+- CPU transcription fallback
+- Production guarantees, telemetry, accounts, or cloud-hosted coordination
+- Automated release CI; releases are currently local commands
+- Unit-test requirements during rapid prototype iteration
+
+## Code map
+
+- `src/main.rs` — desktop presentation, source/model selection, in-memory job status, and event reduction.
+- `src/colab.rs` — transcription-job orchestration, Colab command execution, generated remote scripts, stages, events, and Whisper models.
+- `src/colab/source.rs` — local and URL source preparation, URL restrictions, output naming, and temporary-download ownership.
+- `src/tools.rs` — cross-platform sidecar discovery and availability checks.
+- `assets/main.css` — the single centered workflow's visual design and responsive behavior.
+- `transcripciones_mi.py` — historical Drive-based notebook workflow.
+- `scripts/package-sidecars.sh` — portable x86_64 Linux distribution with pinned sidecars.
+- `scripts/release-binaries.sh` — local x86_64 Linux/Windows application-binary release archives.
+- `packaging/colab_entry.py` — PyInstaller entry point for the bundled Colab CLI.
+- `sidecars.lock` — pinned upstream sidecar revisions and Deno checksum.
+
+## Naming guidance
+
+Use the terms in this document consistently:
+
+- Use **transcription job**, not task, batch, or session, for the complete user-requested operation.
+- Use **disposable runtime** for the remote Colab runtime.
+- Use **source** for the selected local file or public URL.
+- Use **prepared input** for the local media ready for upload.
+- Use **temporary download** for URL media stored locally during a job.
+- Use **transcript** for the resulting `.txt` file.
+- Use **sidecar** for the external `colab`, `yt-dlp`, or `deno` executable.
+- Use **portable Linux distribution** for the sidecar-bundled package.
+- Use **release archive** for the application-only Linux or Windows archive.

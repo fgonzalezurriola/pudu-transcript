@@ -27,10 +27,12 @@ pub fn resolve(name: &str, environment_override: &str) -> Option<PathBuf> {
         return Some(path);
     }
 
+    let executable_name = format!("{name}{}", env::consts::EXE_SUFFIX);
+
     if let Ok(executable) = env::current_exe()
         && let Some(directory) = executable.parent()
     {
-        let bundled = directory.join("libexec").join(name);
+        let bundled = directory.join("libexec").join(&executable_name);
         if is_file(&bundled) {
             return Some(bundled);
         }
@@ -38,15 +40,15 @@ pub fn resolve(name: &str, environment_override: &str) -> Option<PathBuf> {
 
     let development = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("sidecars")
-        .join(format!("{}-linux", env::consts::ARCH))
-        .join(name);
+        .join(format!("{}-{}", env::consts::ARCH, env::consts::OS))
+        .join(&executable_name);
     if is_file(&development) {
         return Some(development);
     }
 
     env::var_os("PATH").and_then(|path| {
         env::split_paths(&path)
-            .map(|directory| directory.join(name))
+            .map(|directory| directory.join(&executable_name))
             .find(|candidate| is_file(candidate))
     })
 }

@@ -1,6 +1,6 @@
-use std::ffi::OsStr;
+mod source;
+
 use std::fmt::Write as _;
-use std::fs;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -8,9 +8,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::tools;
 
+pub use source::JobSource;
+use source::{PreparationEvent, PreparedInput};
+
 const COLAB_ENV: &str = "SONDA_COLAB_PATH";
-const YT_DLP_ENV: &str = "SONDA_YT_DLP_PATH";
-const DENO_ENV: &str = "SONDA_DENO_PATH";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stage {
@@ -71,22 +72,39 @@ pub struct TimeEstimate {
     pub processing_seconds: f64,
 }
 
-#[derive(Clone, Debug)]
-pub enum JobSource {
-    Local(PathBuf),
-    Url(String),
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WhisperModel {
+    LargeV3Turbo,
+    LargeV3,
+}
+
+impl WhisperModel {
+    pub const fn identifier(self) -> &'static str {
+        match self {
+            Self::LargeV3Turbo => "large-v3-turbo",
+            Self::LargeV3 => "large-v3",
+        }
+    }
+
+    const fn processing_factor(self) -> f64 {
+        match self {
+            Self::LargeV3Turbo => 0.05,
+            Self::LargeV3 => 0.33,
+        }
+    }
+
+    fn estimate(self, media_seconds: f64) -> TimeEstimate {
+        TimeEstimate {
+            media_seconds,
+            processing_seconds: media_seconds * self.processing_factor(),
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
 pub struct JobRequest {
     pub source: JobSource,
-    pub model: String,
-}
-
-struct PreparedInput {
-    input: PathBuf,
-    output: PathBuf,
-    temporary_directory: Option<PathBuf>,
+    pub model: WhisperModel,
 }
 
 pub fn colab_is_available() -> bool {
@@ -94,15 +112,18 @@ pub fn colab_is_available() -> bool {
 }
 
 pub fn yt_dlp_is_available() -> bool {
-    tools::is_available("yt-dlp", YT_DLP_ENV, "--version")
+    source::yt_dlp_is_available()
 }
 
 pub fn deno_is_available() -> bool {
-    tools::is_available("deno", DENO_ENV, "--version")
+    source::deno_is_available()
 }
 
 pub fn run_job(request: &JobRequest, mut emit: impl FnMut(JobEvent)) {
-    let prepared = match prepare_input(&request.source, &mut emit) {
+    let mut prepared = match source::prepare(&request.source, |event| match event {
+        PreparationEvent::Downloading => emit(JobEvent::Stage(Stage::DownloadingSource)),
+        PreparationEvent::Log(line) => emit(JobEvent::Log(line)),
+    }) {
         Ok(prepared) => prepared,
         Err(error) => {
             emit(JobEvent::Stage(Stage::Failed));
@@ -115,13 +136,13 @@ pub fn run_job(request: &JobRequest, mut emit: impl FnMut(JobEvent)) {
     let extension = prepared
         .input
         .extension()
-        .and_then(OsStr::to_str)
+        .and_then(|extension| extension.to_str())
         .unwrap_or("media");
     let remote_input = format!("/content/sonda_input.{extension}");
     let remote_output = "/content/sonda_transcript.txt";
     let result = run_pipeline(
         &prepared,
-        &request.model,
+        request.model,
         &session,
         &remote_input,
         remote_output,
@@ -136,13 +157,8 @@ pub fn run_job(request: &JobRequest, mut emit: impl FnMut(JobEvent)) {
         ))),
     }
 
-    if let Some(directory) = prepared.temporary_directory
-        && let Err(error) = fs::remove_dir_all(&directory)
-    {
-        emit(JobEvent::Log(format!(
-            "Temporary-file cleanup warning for {}: {error}",
-            directory.display()
-        )));
+    if let Err(warning) = prepared.cleanup() {
+        emit(JobEvent::Log(warning));
     }
 
     match result {
@@ -157,102 +173,9 @@ pub fn run_job(request: &JobRequest, mut emit: impl FnMut(JobEvent)) {
     }
 }
 
-fn prepare_input(
-    source: &JobSource,
-    emit: &mut impl FnMut(JobEvent),
-) -> Result<PreparedInput, String> {
-    match source {
-        JobSource::Local(input) => Ok(PreparedInput {
-            output: unique_output_path(default_output(input)),
-            input: input.clone(),
-            temporary_directory: None,
-        }),
-        JobSource::Url(url) => download_source(url, emit),
-    }
-}
-
-fn download_source(url: &str, emit: &mut impl FnMut(JobEvent)) -> Result<PreparedInput, String> {
-    if !(url.starts_with("https://") || url.starts_with("http://")) {
-        return Err("Enter a complete http:// or https:// media URL".to_owned());
-    }
-
-    emit(JobEvent::Stage(Stage::DownloadingSource));
-    emit(JobEvent::Log(
-        "Resolving one public URL (playlists and live streams are disabled)".to_owned(),
-    ));
-
-    let temporary_directory = std::env::temp_dir().join(session_name());
-    fs::create_dir_all(&temporary_directory)
-        .map_err(|error| format!("Could not create the download directory: {error}"))?;
-    let template = temporary_directory.join("%(title).180B-%(id)s.%(ext)s");
-    let template = path_text(&template)?;
-
-    let mut command = tools::command("yt-dlp", YT_DLP_ENV)?;
-    command.args([
-        "--ignore-config",
-        "--no-playlist",
-        "--no-warnings",
-        "--no-progress",
-        "--no-live-from-start",
-        "--match-filter",
-        "duration <=? 21600 & !is_live",
-        "--max-filesize",
-        "2G",
-    ]);
-    if let Some(deno) = tools::resolve("deno", DENO_ENV) {
-        command
-            .arg("--js-runtimes")
-            .arg(format!("deno:{}", deno.display()));
-    }
-    let output = command
-        .args([
-            "--format",
-            "bestaudio/best",
-            "--output",
-            template,
-            "--print",
-            "after_move:filepath",
-            "--",
-            url,
-        ])
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|error| format!("Could not start yt-dlp: {error}"))?;
-
-    if !output.status.success() {
-        let _ = fs::remove_dir_all(&temporary_directory);
-        return Err(command_failure("yt-dlp", &output));
-    }
-
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let input = stdout
-        .lines()
-        .rev()
-        .map(PathBuf::from)
-        .find(|path| path.is_file())
-        .ok_or_else(|| "yt-dlp finished without producing a media file".to_owned())?;
-    let output = match output_for_download(&input) {
-        Ok(output) => output,
-        Err(error) => {
-            let _ = fs::remove_dir_all(&temporary_directory);
-            return Err(error);
-        }
-    };
-    emit(JobEvent::Log(format!(
-        "Source downloaded: {}",
-        input.file_name().unwrap_or_default().to_string_lossy()
-    )));
-
-    Ok(PreparedInput {
-        input,
-        output,
-        temporary_directory: Some(temporary_directory),
-    })
-}
-
 fn run_pipeline(
     request: &PreparedInput,
-    model: &str,
+    model: WhisperModel,
     session: &str,
     remote_input: &str,
     remote_output: &str,
@@ -268,16 +191,12 @@ fn run_pipeline(
     emit(JobEvent::Log(short_output("Media uploaded", &output)));
 
     if let Ok(media_seconds) = probe_duration(session, remote_input) {
-        let factor = if model.contains("turbo") { 0.05 } else { 0.33 };
-        let processing_seconds = media_seconds * factor;
-        emit(JobEvent::Estimate(TimeEstimate {
-            media_seconds,
-            processing_seconds,
-        }));
+        let estimate = model.estimate(media_seconds);
+        emit(JobEvent::Estimate(estimate));
         emit(JobEvent::Log(format!(
             "Estimated transcription time: ~{} for {} of media",
-            format_time(processing_seconds),
-            format_time(media_seconds)
+            format_time(estimate.processing_seconds),
+            format_time(estimate.media_seconds)
         )));
     }
 
@@ -357,7 +276,8 @@ fn command_failure(name: &str, output: &std::process::Output) -> String {
     )
 }
 
-fn transcription_script(input: &str, output: &str, model: &str) -> String {
+fn transcription_script(input: &str, output: &str, model: WhisperModel) -> String {
+    let model = model.identifier();
     format!(
         r#"
 from pathlib import Path
@@ -434,81 +354,4 @@ pub fn format_time(seconds: f64) -> String {
 fn path_text(path: &Path) -> Result<&str, String> {
     path.to_str()
         .ok_or_else(|| format!("The path is not valid UTF-8: {}", path.display()))
-}
-
-fn output_for_download(input: &Path) -> Result<PathBuf, String> {
-    let directory = std::env::var_os("HOME").map_or_else(
-        || std::env::current_dir().map_err(|error| error.to_string()),
-        |home| Ok(PathBuf::from(home).join("Downloads")),
-    )?;
-    fs::create_dir_all(&directory)
-        .map_err(|error| format!("Could not create {}: {error}", directory.display()))?;
-    let stem = input
-        .file_stem()
-        .unwrap_or_else(|| OsStr::new("transcript"))
-        .to_string_lossy();
-    Ok(unique_output_path(
-        directory.join(stem.as_ref()).with_extension("txt"),
-    ))
-}
-
-pub fn default_output(input: &Path) -> PathBuf {
-    let mut path = input.to_path_buf();
-    path.set_extension("txt");
-    path
-}
-
-fn unique_output_path(path: PathBuf) -> PathBuf {
-    if !path.exists() {
-        return path;
-    }
-
-    let directory = path.parent().unwrap_or_else(|| Path::new(""));
-    let stem = path
-        .file_stem()
-        .unwrap_or_else(|| OsStr::new("transcript"))
-        .to_string_lossy();
-    let extension = path
-        .extension()
-        .unwrap_or_else(|| OsStr::new("txt"))
-        .to_string_lossy();
-
-    for index in 2.. {
-        let candidate = directory.join(format!("{stem}-{index}.{extension}"));
-        if !candidate.exists() {
-            return candidate;
-        }
-    }
-
-    unreachable!("the collision-safe filename index range was exhausted")
-}
-
-#[cfg(test)]
-mod tests {
-    use super::unique_output_path;
-    use std::fs;
-    use std::time::{SystemTime, UNIX_EPOCH};
-
-    #[test]
-    fn appends_the_first_available_number_to_colliding_paths() {
-        let directory = std::env::temp_dir().join(format!(
-            "sonda-collision-test-{}-{}",
-            std::process::id(),
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .expect("system clock should be after the Unix epoch")
-                .as_nanos()
-        ));
-        fs::create_dir_all(&directory).expect("test directory should be created");
-
-        let original = directory.join("meeting.txt");
-        fs::write(&original, "existing").expect("original file should be created");
-        fs::write(directory.join("meeting-2.txt"), "existing")
-            .expect("first suffix should be created");
-
-        let available = unique_output_path(original);
-
-        assert_eq!(available, directory.join("meeting-3.txt"));
-        fs::remove_dir_all(directory).expect("test directory should be removed");
-    }
 }

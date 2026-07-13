@@ -55,6 +55,30 @@ streams, caps known-duration media at six hours, passes URLs without a shell,
 and removes downloaded media after it has been processed. Only download content
 you are authorized to access.
 
+## Build release binaries for this computer's architecture
+
+On an x86_64 Linux machine, one local command builds Linux and Windows release
+archives for x86_64:
+
+```bash
+cargo install --locked cargo-xwin
+bash scripts/release-binaries.sh
+```
+
+Artifacts are written to `dist/releases/`:
+
+- `sonda-x86_64-linux.tar.gz`
+- `sonda-x86_64-windows.zip`
+- `SHA256SUMS`
+
+Use `--linux` or `--windows` to build only one platform. These archives contain
+the Sonda application binary; `colab`, `yt-dlp`, and `deno` must be available on
+`PATH`, configured through the `SONDA_*_PATH` variables, or added later under an
+adjacent `libexec` directory.
+
+The Windows build uses `cargo-xwin` with the `x86_64-pc-windows-msvc` target.
+The Linux build uses `x86_64-unknown-linux-gnu`.
+
 ## Build for this Linux machine
 
 ```bash
