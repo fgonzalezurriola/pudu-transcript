@@ -114,6 +114,10 @@ An application-only archive produced by `scripts/release-binaries.sh` for the ho
 
 Release archives do not currently bundle sidecars. Their users must provide the tools through environment overrides, an adjacent `libexec` directory, or `PATH`.
 
+### Distribution manifest
+
+The shell-readable contract in `packaging/distribution-manifest.sh` that defines release package, archive, binary, manifest, and checksum names. Local packaging, GitHub release publishing, and the Linux installer consume this one contract so artifact names cannot drift between them.
+
 ## Job workflow
 
 1. Validate and prepare the selected source.
@@ -161,25 +165,26 @@ The following are intentionally outside the current domain:
 - Multiple concurrent jobs
 - Batch transcription
 - Multiple output formats or subtitle generation
-- Language selection; transcription is fixed to Spanish
+- Transcription-language selection; transcription is fixed to Spanish
 - Editing or post-processing transcript content
 - Google Drive integration
 - Notebook-driven execution
 - CPU transcription fallback
 - Production guarantees, telemetry, accounts, or cloud-hosted coordination
-- Automated release CI; releases are currently local commands
-- Unit-test requirements during rapid prototype iteration
 
 ## Code map
 
 - `src/main.rs` — desktop presentation, source/model selection, in-memory job status, and event reduction.
-- `src/colab.rs` — transcription-job orchestration, Colab command execution, generated remote scripts, stages, events, and Whisper models.
-- `src/colab/source.rs` — local and URL source preparation, URL restrictions, output naming, and temporary-download ownership.
-- `src/tools.rs` — cross-platform sidecar discovery and availability checks.
+- `src/job/mod.rs` — the transcription-job interface and complete lifecycle orchestration.
+- `src/job/runtime.rs` — internal Colab runtime adapter, command execution, and generated remote scripts.
+- `src/job/source.rs` — internal local and URL source adapter, output naming, and temporary-download ownership.
+- `src/job/tools.rs` — internal cross-platform sidecar discovery and availability checks.
 - `assets/main.css` — the single centered workflow's visual design and responsive behavior.
 - `transcripciones_mi.py` — historical Drive-based notebook workflow.
 - `scripts/package-sidecars.sh` — portable x86_64 Linux distribution with pinned sidecars.
 - `scripts/release-binaries.sh` — local x86_64 Linux/Windows application-binary release archives.
+- `scripts/publish-release.sh` — validated GitHub release publication from the canonical artifact set.
+- `packaging/distribution-manifest.sh` — canonical release artifact names shared by packaging, publishing, and installation.
 - `packaging/colab_entry.py` — PyInstaller entry point for the bundled Colab CLI.
 - `sidecars.lock` — pinned upstream sidecar revisions and Deno checksum.
 
@@ -196,3 +201,4 @@ Use the terms in this document consistently:
 - Use **sidecar** for the external `colab`, `yt-dlp`, or `deno` executable.
 - Use **portable Linux distribution** for the sidecar-bundled package.
 - Use **release archive** for the application-only Linux or Windows archive.
+- Use **distribution manifest** for the shared release artifact naming contract.

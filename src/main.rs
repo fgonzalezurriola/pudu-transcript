@@ -1,16 +1,15 @@
-mod colab;
 mod i18n;
-mod tools;
+mod job;
 
 use std::path::PathBuf;
 use std::thread;
 
 use base64::Engine as _;
-use colab::{JobEvent, JobRequest, JobSource, Stage, TimeEstimate, WhisperModel};
 use dioxus::desktop::{Config, WindowBuilder};
 use dioxus::prelude::*;
 use futures_util::StreamExt as _;
 use i18n::{Language, text};
+use job::{JobEvent, JobRequest, JobSource, Stage, TimeEstimate, WhisperModel};
 
 const CSS: &str = include_str!("../assets/main.css");
 const LOGO: &[u8] = include_bytes!("../logo.png");
@@ -164,9 +163,10 @@ fn App() -> Element {
     let url = use_signal(String::new);
     let source_mode = use_signal(|| SourceMode::Local);
     let model = use_signal(|| WhisperModel::LargeV3Turbo);
-    let colab_ready = use_hook(colab::colab_is_available);
-    let yt_dlp_ready = use_hook(colab::yt_dlp_is_available);
-    let deno_ready = use_hook(colab::deno_is_available);
+    let capabilities = use_hook(job::capabilities);
+    let colab_ready = capabilities.colab;
+    let yt_dlp_ready = capabilities.yt_dlp;
+    let deno_ready = capabilities.deno;
     let logo = use_hook(|| {
         format!(
             "data:image/png;base64,{}",
@@ -385,7 +385,7 @@ fn Pipeline(current: Stage, estimate: Option<TimeEstimate>, language: Language) 
                     if stage == Stage::Transcribing {
                         if let Some(value) = estimate {
                             div { class: "time-estimate",
-                                strong { {format!("~{} {}", colab::format_time(value.processing_seconds), text(language, "estimated"))} }
+                                strong { {format!("~{} {}", job::format_time(value.processing_seconds), text(language, "estimated"))} }
                                 small { {format_media(language, value.media_seconds)} }
                             }
                         } else {
@@ -438,7 +438,7 @@ fn start_job(ui: &UiState) {
     let mut job = ui.job;
     job.write().begin(ui.language());
     thread::spawn(move || {
-        colab::run_job(&request, |event| {
+        job::run(&request, |event| {
             let _ = sender.unbounded_send(event);
         });
     });
@@ -485,5 +485,5 @@ fn pipeline_note(language: Language, stage: Stage) -> &'static str {
 }
 
 fn format_media(language: Language, seconds: f64) -> String {
-    text(language, "for-media").replace("{ $duration }", &colab::format_time(seconds))
+    text(language, "for-media").replace("{ $duration }", &job::format_time(seconds))
 }

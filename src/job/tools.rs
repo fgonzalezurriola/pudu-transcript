@@ -2,13 +2,13 @@ use std::env;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-pub fn command(name: &str, environment_override: &str) -> Result<Command, String> {
+pub(super) fn command(name: &str, environment_override: &str) -> Result<Command, String> {
     resolve(name, environment_override)
         .map(Command::new)
         .ok_or_else(|| format!("Could not find `{name}` or its bundled sidecar"))
 }
 
-pub fn is_available(name: &str, environment_override: &str, version_arg: &str) -> bool {
+pub(super) fn is_available(name: &str, environment_override: &str, version_arg: &str) -> bool {
     resolve(name, environment_override).is_some_and(|path| {
         Command::new(path)
             .arg(version_arg)
@@ -20,7 +20,7 @@ pub fn is_available(name: &str, environment_override: &str, version_arg: &str) -
     })
 }
 
-pub fn resolve(name: &str, environment_override: &str) -> Option<PathBuf> {
+pub(super) fn resolve(name: &str, environment_override: &str) -> Option<PathBuf> {
     if let Some(path) = env::var_os(environment_override).map(PathBuf::from)
         && is_file(&path)
     {

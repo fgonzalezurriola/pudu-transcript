@@ -57,7 +57,11 @@ Build one platform only with `--linux` or `--windows`. The archives and
 
 - `pudu-transcript-x86_64-linux.tar.gz`
 - `pudu-transcript-x86_64-windows.zip`
+- `distribution-manifest.sh`
 - `SHA256SUMS`
+
+Artifact names are defined once in `packaging/distribution-manifest.sh` and
+shared by local packaging, release publishing, and the Linux installer.
 
 The Windows build targets `x86_64-pc-windows-msvc`. The Linux build targets
 `x86_64-unknown-linux-gnu`.

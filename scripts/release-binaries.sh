@@ -2,14 +2,14 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+source "$ROOT/packaging/distribution-manifest.sh"
 ARCH="$(uname -m)"
 MODE="${1:---all}"
 
 case "$ARCH" in
-  x86_64)
+  "$PUDU_RELEASE_ARCH")
     LINUX_TARGET="x86_64-unknown-linux-gnu"
     WINDOWS_TARGET="x86_64-pc-windows-msvc"
-    RELEASE_ARCH="x86_64"
     ;;
   *)
     echo "Unsupported host architecture: $ARCH" >&2
@@ -29,10 +29,11 @@ esac
 DIST_ROOT="$ROOT/dist/releases"
 mkdir -p "$DIST_ROOT"
 # Keep the release directory limited to artifacts produced by this run.
-find "$DIST_ROOT" -maxdepth 1 -type f \
-  \( -name '*-x86_64-linux.tar.gz' -o -name '*-x86_64-windows.zip' \) \
-  -delete
-rm -f "$DIST_ROOT/SHA256SUMS"
+rm -f \
+  "$DIST_ROOT/$PUDU_LINUX_ARCHIVE" \
+  "$DIST_ROOT/$PUDU_WINDOWS_ARCHIVE" \
+  "$DIST_ROOT/$PUDU_MANIFEST_FILE" \
+  "$DIST_ROOT/$PUDU_CHECKSUMS_FILE"
 
 if [[ "$MODE" != "--linux" ]] && ! cargo xwin --version >/dev/null 2>&1; then
   echo "Windows releases require cargo-xwin." >&2
@@ -41,7 +42,7 @@ if [[ "$MODE" != "--linux" ]] && ! cargo xwin --version >/dev/null 2>&1; then
 fi
 
 package_linux() {
-  local package="pudu-transcript-$RELEASE_ARCH-linux"
+  local package="$PUDU_LINUX_PACKAGE"
   local stage="$DIST_ROOT/$package"
 
   cargo build \
@@ -52,15 +53,15 @@ package_linux() {
   rm -rf "$stage"
   mkdir -p "$stage"
   install -m 755 \
-    "$ROOT/target/$LINUX_TARGET/release/pudu-transcript" \
-    "$stage/pudu-transcript"
+    "$ROOT/target/$LINUX_TARGET/release/$PUDU_LINUX_BINARY" \
+    "$stage/$PUDU_LINUX_BINARY"
 
-  tar -C "$DIST_ROOT" -czf "$DIST_ROOT/$package.tar.gz" "$package"
+  tar -C "$DIST_ROOT" -czf "$DIST_ROOT/$PUDU_LINUX_ARCHIVE" "$package"
   rm -rf "$stage"
 }
 
 package_windows() {
-  local package="pudu-transcript-$RELEASE_ARCH-windows"
+  local package="$PUDU_WINDOWS_PACKAGE"
   local stage="$DIST_ROOT/$package"
 
   rustup target add "$WINDOWS_TARGET"
@@ -72,13 +73,13 @@ package_windows() {
   rm -rf "$stage"
   mkdir -p "$stage"
   install -m 755 \
-    "$ROOT/target/$WINDOWS_TARGET/release/pudu-transcript.exe" \
-    "$stage/pudu-transcript.exe"
+    "$ROOT/target/$WINDOWS_TARGET/release/$PUDU_WINDOWS_BINARY" \
+    "$stage/$PUDU_WINDOWS_BINARY"
 
   (
     cd "$DIST_ROOT"
-    rm -f "$package.zip"
-    zip -qr "$package.zip" "$package"
+    rm -f "$PUDU_WINDOWS_ARCHIVE"
+    zip -qr "$PUDU_WINDOWS_ARCHIVE" "$package"
   )
   rm -rf "$stage"
 }
@@ -96,13 +97,16 @@ case "$MODE" in
     ;;
 esac
 
+install -m 644 \
+  "$ROOT/packaging/$PUDU_MANIFEST_FILE" \
+  "$DIST_ROOT/$PUDU_MANIFEST_FILE"
+
 (
   cd "$DIST_ROOT"
-  shopt -s nullglob
-  artifacts=(pudu-transcript-*.tar.gz pudu-transcript-*.zip)
-  if ((${#artifacts[@]})); then
-    sha256sum "${artifacts[@]}" > SHA256SUMS
-  fi
+  artifacts=("$PUDU_MANIFEST_FILE")
+  [[ -f "$PUDU_LINUX_ARCHIVE" ]] && artifacts+=("$PUDU_LINUX_ARCHIVE")
+  [[ -f "$PUDU_WINDOWS_ARCHIVE" ]] && artifacts+=("$PUDU_WINDOWS_ARCHIVE")
+  sha256sum "${artifacts[@]}" > "$PUDU_CHECKSUMS_FILE"
 )
 
 echo "Release artifacts: $DIST_ROOT"

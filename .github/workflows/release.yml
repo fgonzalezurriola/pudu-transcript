@@ -50,11 +50,4 @@ jobs:
       - name: Publish GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release create "$GITHUB_REF_NAME" \
-            dist/releases/pudu-transcript-x86_64-linux.tar.gz \
-            dist/releases/pudu-transcript-x86_64-windows.zip \
-            dist/releases/SHA256SUMS \
-            --title "Pudu Transcript $GITHUB_REF_NAME" \
-            --generate-notes \
-            --verify-tag
+        run: bash scripts/publish-release.sh "$GITHUB_REF_NAME"

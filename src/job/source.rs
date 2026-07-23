@@ -4,7 +4,8 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::tools;
+use super::tools;
+use super::{JobEvent, SourceAdapter, Stage};
 
 const YT_DLP_ENV: &str = "PUDU_TRANSCRIPT_YT_DLP_PATH";
 const DENO_ENV: &str = "PUDU_TRANSCRIPT_DENO_PATH";
@@ -16,7 +17,7 @@ pub enum JobSource {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub(super) enum PreparationEvent {
+enum PreparationEvent {
     Downloading,
     Log(String),
 }
@@ -28,6 +29,15 @@ pub(super) struct PreparedInput {
 }
 
 impl PreparedInput {
+    #[cfg(test)]
+    pub(super) fn for_test(output: PathBuf) -> Self {
+        Self {
+            input: PathBuf::from("input.mp3"),
+            output,
+            temporary_directory: None,
+        }
+    }
+
     pub(super) fn cleanup(&mut self) -> Result<(), String> {
         let Some(directory) = &mut self.temporary_directory else {
             return Ok(());
@@ -36,6 +46,21 @@ impl PreparedInput {
         directory
             .cleanup()
             .map_err(|error| format!("Temporary-file cleanup warning for {path}: {error}"))
+    }
+}
+
+pub(super) struct SystemSource;
+
+impl SourceAdapter for SystemSource {
+    fn prepare(
+        &self,
+        source: &JobSource,
+        emit: &mut dyn FnMut(JobEvent),
+    ) -> Result<PreparedInput, String> {
+        prepare(source, |event| match event {
+            PreparationEvent::Downloading => emit(JobEvent::Stage(Stage::DownloadingSource)),
+            PreparationEvent::Log(line) => emit(JobEvent::Log(line)),
+        })
     }
 }
 
@@ -89,7 +114,7 @@ pub(super) fn deno_is_available() -> bool {
     tools::is_available("deno", DENO_ENV, "--version")
 }
 
-pub(super) fn prepare(
+fn prepare(
     source: &JobSource,
     mut emit: impl FnMut(PreparationEvent),
 ) -> Result<PreparedInput, String> {

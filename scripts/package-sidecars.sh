@@ -3,6 +3,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$ROOT/sidecars.lock"
+source "$ROOT/packaging/distribution-manifest.sh"
 
 ARCH="$(uname -m)"
 case "$ARCH" in
@@ -17,7 +18,7 @@ esac
 SOURCE_ROOT="$ROOT/.sidecar-src"
 BUILD_ROOT="$ROOT/.sidecar-build"
 SIDECAR_ROOT="$ROOT/sidecars/$TARGET_DIR"
-DIST_ROOT="$ROOT/dist/pudu-transcript-$TARGET_DIR"
+DIST_ROOT="$ROOT/dist/$PUDU_LINUX_PACKAGE"
 mkdir -p "$SOURCE_ROOT" "$BUILD_ROOT" "$SIDECAR_ROOT" "$DIST_ROOT/libexec"
 
 checkout() {
@@ -80,7 +81,7 @@ curl -fL "https://raw.githubusercontent.com/denoland/deno/v$DENO_VERSION/LICENSE
   -o "$DENO_BUILD/LICENSE.md"
 
 cargo build --manifest-path "$ROOT/Cargo.toml" --release
-install -m 755 "$ROOT/target/release/pudu-transcript" "$DIST_ROOT/pudu-transcript"
+install -m 755 "$ROOT/target/release/$PUDU_LINUX_BINARY" "$DIST_ROOT/$PUDU_LINUX_BINARY"
 install -m 755 "$SIDECAR_ROOT/colab" "$DIST_ROOT/libexec/colab"
 install -m 755 "$SIDECAR_ROOT/yt-dlp" "$DIST_ROOT/libexec/yt-dlp"
 install -m 755 "$SIDECAR_ROOT/deno" "$DIST_ROOT/libexec/deno"

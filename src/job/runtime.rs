@@ -1,160 +1,53 @@
-mod source;
-
 use std::fmt::Write as _;
 use std::io::Write as _;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Stdio;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::tools;
-
-pub use source::JobSource;
-use source::{PreparationEvent, PreparedInput};
+use super::source::PreparedInput;
+use super::tools;
+use super::{JobEvent, Stage, TranscriberAdapter, WhisperModel};
 
 const COLAB_ENV: &str = "PUDU_TRANSCRIPT_COLAB_PATH";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Stage {
-    Queued,
-    DownloadingSource,
-    Allocating,
-    Uploading,
-    Installing,
-    Transcribing,
-    Downloading,
-    CleaningUp,
-    Complete,
-    Failed,
-}
-
-impl Stage {
-    pub const fn progress(self) -> u8 {
-        match self {
-            Self::Queued => 2,
-            Self::DownloadingSource => 10,
-            Self::Allocating => 20,
-            Self::Uploading => 32,
-            Self::Installing => 48,
-            Self::Transcribing => 70,
-            Self::Downloading => 88,
-            Self::CleaningUp => 96,
-            Self::Complete | Self::Failed => 100,
-        }
-    }
-}
-
-#[derive(Clone, Debug)]
-pub enum JobEvent {
-    Stage(Stage),
-    Log(String),
-    Estimate(TimeEstimate),
-    Finished(Result<PathBuf, String>),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct TimeEstimate {
-    pub media_seconds: f64,
-    pub processing_seconds: f64,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum WhisperModel {
-    LargeV3Turbo,
-    LargeV3,
-}
-
-impl WhisperModel {
-    pub const fn identifier(self) -> &'static str {
-        match self {
-            Self::LargeV3Turbo => "large-v3-turbo",
-            Self::LargeV3 => "large-v3",
-        }
-    }
-
-    const fn processing_factor(self) -> f64 {
-        match self {
-            Self::LargeV3Turbo => 0.05,
-            Self::LargeV3 => 0.33,
-        }
-    }
-
-    fn estimate(self, media_seconds: f64) -> TimeEstimate {
-        TimeEstimate {
-            media_seconds,
-            processing_seconds: media_seconds * self.processing_factor(),
-        }
-    }
-}
-
-#[derive(Clone, Debug)]
-pub struct JobRequest {
-    pub source: JobSource,
-    pub model: WhisperModel,
-}
-
-pub fn colab_is_available() -> bool {
+pub(super) fn is_available() -> bool {
     tools::is_available("colab", COLAB_ENV, "version")
 }
 
-pub fn yt_dlp_is_available() -> bool {
-    source::yt_dlp_is_available()
-}
+pub(super) struct ColabTranscriber;
 
-pub fn deno_is_available() -> bool {
-    source::deno_is_available()
-}
+impl TranscriberAdapter for ColabTranscriber {
+    fn transcribe(
+        &self,
+        prepared: &PreparedInput,
+        model: WhisperModel,
+        emit: &mut dyn FnMut(JobEvent),
+    ) -> Result<(), String> {
+        let session = session_name();
+        let extension = prepared
+            .input
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .unwrap_or("media");
+        let remote_input = format!("/content/pudu-transcript_input.{extension}");
+        let remote_output = "/content/pudu-transcript_transcript.txt";
+        let result = run_pipeline(
+            prepared,
+            model,
+            &session,
+            &remote_input,
+            remote_output,
+            emit,
+        );
 
-pub fn run_job(request: &JobRequest, mut emit: impl FnMut(JobEvent)) {
-    let mut prepared = match source::prepare(&request.source, |event| match event {
-        PreparationEvent::Downloading => emit(JobEvent::Stage(Stage::DownloadingSource)),
-        PreparationEvent::Log(line) => emit(JobEvent::Log(line)),
-    }) {
-        Ok(prepared) => prepared,
-        Err(error) => {
-            emit(JobEvent::Stage(Stage::Failed));
-            emit(JobEvent::Finished(Err(error)));
-            return;
+        emit(JobEvent::Stage(Stage::CleaningUp));
+        match colab(&["stop", "-s", &session], None) {
+            Ok(output) => emit(JobEvent::Log(short_output("Runtime released", &output))),
+            Err(error) => emit(JobEvent::Log(format!(
+                "Cleanup warning: {error}. Run `colab stop -s {session}` if the session still exists."
+            ))),
         }
-    };
-
-    let session = session_name();
-    let extension = prepared
-        .input
-        .extension()
-        .and_then(|extension| extension.to_str())
-        .unwrap_or("media");
-    let remote_input = format!("/content/pudu-transcript_input.{extension}");
-    let remote_output = "/content/pudu-transcript_transcript.txt";
-    let result = run_pipeline(
-        &prepared,
-        request.model,
-        &session,
-        &remote_input,
-        remote_output,
-        &mut emit,
-    );
-
-    emit(JobEvent::Stage(Stage::CleaningUp));
-    match colab(&["stop", "-s", &session], None) {
-        Ok(output) => emit(JobEvent::Log(short_output("Runtime released", &output))),
-        Err(error) => emit(JobEvent::Log(format!(
-            "Cleanup warning: {error}. Run `colab stop -s {session}` if the session still exists."
-        ))),
-    }
-
-    if let Err(warning) = prepared.cleanup() {
-        emit(JobEvent::Log(warning));
-    }
-
-    match result {
-        Ok(()) => {
-            emit(JobEvent::Stage(Stage::Complete));
-            emit(JobEvent::Finished(Ok(prepared.output)));
-        }
-        Err(error) => {
-            emit(JobEvent::Stage(Stage::Failed));
-            emit(JobEvent::Finished(Err(error)));
-        }
+        result
     }
 }
 
@@ -164,7 +57,7 @@ fn run_pipeline(
     session: &str,
     remote_input: &str,
     remote_output: &str,
-    emit: &mut impl FnMut(JobEvent),
+    emit: &mut dyn FnMut(JobEvent),
 ) -> Result<(), String> {
     emit(JobEvent::Stage(Stage::Allocating));
     let output = colab(&["new", "-s", session, "--gpu", "T4"], None)?;
@@ -324,7 +217,7 @@ fn short_output(label: &str, output: &str) -> String {
     message
 }
 
-pub fn format_time(seconds: f64) -> String {
+pub(super) fn format_time(seconds: f64) -> String {
     if seconds < 60.0 {
         format!("{seconds:.0}s")
     } else if seconds < 3_600.0 {
