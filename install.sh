@@ -76,10 +76,24 @@ verify_checksum() {
 verify_checksum "$PUDU_LINUX_ARCHIVE"
 
 tar -xzf "$TEMP_DIR/$PUDU_LINUX_ARCHIVE" -C "$TEMP_DIR"
+PACKAGE_DIR="$TEMP_DIR/$PUDU_LINUX_PACKAGE"
 mkdir -p "$INSTALL_DIR"
 install -m 755 \
-    "$TEMP_DIR/$PUDU_LINUX_PACKAGE/$PUDU_LINUX_BINARY" \
+    "$PACKAGE_DIR/$PUDU_LINUX_BINARY" \
     "$INSTALL_DIR/$PUDU_LINUX_BINARY"
+mkdir -p "$INSTALL_DIR/libexec"
+for sidecar in $PUDU_LINUX_SIDECARS; do
+    install -m 755 \
+        "$PACKAGE_DIR/libexec/$sidecar" \
+        "$INSTALL_DIR/libexec/$sidecar"
+done
+for license_file in \
+    COLAB-CLI-LICENSE \
+    YT-DLP-LICENSE \
+    YT-DLP-THIRD-PARTY-LICENSES \
+    DENO-LICENSE; do
+    install -m 644 "$PACKAGE_DIR/$license_file" "$INSTALL_DIR/$license_file"
+done
 
 echo "Installed Pudu Transcript to $INSTALL_DIR/$PUDU_LINUX_BINARY"
 case ":${PATH:-}:" in

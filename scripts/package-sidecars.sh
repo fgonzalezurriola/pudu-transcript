@@ -6,6 +6,11 @@ source "$ROOT/sidecars.lock"
 source "$ROOT/packaging/distribution-manifest.sh"
 
 ARCH="$(uname -m)"
+if [[ "$(uname -s)" != "Linux" ]]; then
+  echo "This sidecar package currently supports Linux only." >&2
+  exit 1
+fi
+
 case "$ARCH" in
   x86_64)
     TARGET_DIR="x86_64-linux"

@@ -38,33 +38,22 @@ The app resolves tools in this order:
 3. Development sidecars under `sidecars/<architecture>-linux`.
 4. The user's `PATH`.
 
-## Build release archives
-
-Install the Windows cross-compilation helper once:
+## Build the Linux release archive
 
 ```bash
-cargo install --locked cargo-xwin
+bash scripts/release-linux.sh
 ```
 
-Build both x86_64 release archives:
-
-```bash
-bash scripts/release-binaries.sh --all
-```
-
-Build one platform only with `--linux` or `--windows`. The archives and
-`SHA256SUMS` are written to `dist/releases/`:
+This builds the application and the pinned Linux sidecars, then writes the
+archive and `SHA256SUMS` to `dist/releases/`:
 
 - `pudu-transcript-x86_64-linux.tar.gz`
-- `pudu-transcript-x86_64-windows.zip`
 - `distribution-manifest.sh`
 - `SHA256SUMS`
 
 Artifact names are defined once in `packaging/distribution-manifest.sh` and
-shared by local packaging, release publishing, and the Linux installer.
-
-The Windows build targets `x86_64-pc-windows-msvc`. The Linux build targets
-`x86_64-unknown-linux-gnu`.
+shared by local packaging, release publishing, and the Linux installer. The
+archive contains `pudu-transcript`, `colab`, `yt-dlp`, Deno, and their licenses.
 
 ## Publish a release
 

@@ -100,7 +100,6 @@ Pudu Transcript resolves each tool in this order:
 3. `sidecars/<architecture>-<operating-system>/` during development.
 4. The user's `PATH`.
 
-On Windows, executable names use the `.exe` suffix.
 
 ### Portable Linux distribution
 
@@ -110,9 +109,9 @@ The upstream Colab CLI, yt-dlp, and Deno revisions are pinned in `sidecars.lock`
 
 ### Release archive
 
-An application-only archive produced by `scripts/release-binaries.sh` for the host computer's architecture. The current command supports an x86_64 Linux host and emits x86_64 Linux and Windows archives under `dist/releases`.
+A self-contained x86_64 Linux archive produced by `scripts/release-linux.sh`. It contains the Pudu Transcript binary, the `colab`, `yt-dlp`, and Deno sidecars under `libexec`, and the required license files.
 
-Release archives do not currently bundle sidecars. Their users must provide the tools through environment overrides, an adjacent `libexec` directory, or `PATH`.
+Windows releases are intentionally deferred until the official Colab CLI supports Windows.
 
 ### Distribution manifest
 
@@ -182,7 +181,7 @@ The following are intentionally outside the current domain:
 - `assets/main.css` — the single centered workflow's visual design and responsive behavior.
 - `transcripciones_mi.py` — historical Drive-based notebook workflow.
 - `scripts/package-sidecars.sh` — portable x86_64 Linux distribution with pinned sidecars.
-- `scripts/release-binaries.sh` — local x86_64 Linux/Windows application-binary release archives.
+- `scripts/release-linux.sh` — self-contained x86_64 Linux release archive with pinned sidecars.
 - `scripts/publish-release.sh` — validated GitHub release publication from the canonical artifact set.
 - `packaging/distribution-manifest.sh` — canonical release artifact names shared by packaging, publishing, and installation.
 - `packaging/colab_entry.py` — PyInstaller entry point for the bundled Colab CLI.
@@ -200,5 +199,5 @@ Use the terms in this document consistently:
 - Use **transcript** for the resulting `.txt` file.
 - Use **sidecar** for the external `colab`, `yt-dlp`, or `deno` executable.
 - Use **portable Linux distribution** for the sidecar-bundled package.
-- Use **release archive** for the application-only Linux or Windows archive.
+- Use **release archive** for the self-contained x86_64 Linux archive.
 - Use **distribution manifest** for the shared release artifact naming contract.

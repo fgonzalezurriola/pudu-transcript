@@ -9,4 +9,6 @@ packaging, and release builds.
 
 ## Install
 
-Download the latest Linux or Windows build from [Releases](https://github.com/fgonzalezurriola/pudu-transcript/releases).
+Download the latest Linux build with all required sidecars from [Releases](https://github.com/fgonzalezurriola/pudu-transcript/releases).
+
+Windows support is not available yet.

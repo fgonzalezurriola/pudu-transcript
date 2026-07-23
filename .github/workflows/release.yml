@@ -24,7 +24,12 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: x86_64-unknown-linux-gnu,x86_64-pc-windows-msvc
+          targets: x86_64-unknown-linux-gnu
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          version: latest
 
       - name: Install Linux desktop dependencies
         run: |
@@ -34,7 +39,8 @@ jobs:
             libxdo-dev \
             libssl-dev \
             libayatana-appindicator3-dev \
-            librsvg2-dev
+            librsvg2-dev \
+            libarchive-tools
 
       - name: Cache Cargo files
         uses: actions/cache@v4
@@ -47,11 +53,8 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-cargo-
 
-      - name: Install cargo-xwin
-        run: cargo install --locked cargo-xwin
-
-      - name: Build Linux and Windows archives
-        run: bash scripts/release-binaries.sh --all
+      - name: Build Linux archive with sidecars
+        run: bash scripts/release-linux.sh
 
       - name: Verify release checksums
         working-directory: dist/releases
