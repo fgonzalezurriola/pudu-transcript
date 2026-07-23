@@ -61,6 +61,32 @@ Build one platform only with `--linux` or `--windows`. The archives and
 The Windows build targets `x86_64-pc-windows-msvc`. The Linux build targets
 `x86_64-unknown-linux-gnu`.
 
+## Publish a release
+
+Push a version tag to start `.github/workflows/release.yml`:
+
+```bash
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+GitHub Actions builds both archives, verifies `SHA256SUMS`, and publishes the
+GitHub release with generated notes.
+
+The Linux installer always downloads the latest release:
+
+```bash
+export GH_TOKEN="$(gh auth token)"
+curl -fsSL -H "Authorization: Bearer $GH_TOKEN" https://raw.githubusercontent.com/fgonzalezurriola/pudu-transcript/master/install.sh | sh
+```
+
+The token is also passed to the installer so it can download private release
+assets.
+
+Set `PUDU_VERSION` to install a specific tag or `PUDU_INSTALL_DIR` to choose a
+different destination. The default command is `pudu-transcript` under
+`~/.local/bin`.
+
 ## Local release build
 
 ```bash
