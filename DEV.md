@@ -76,12 +76,8 @@ GitHub release with generated notes.
 The Linux installer always downloads the latest release:
 
 ```bash
-export GH_TOKEN="$(gh auth token)"
-curl -fsSL -H "Authorization: Bearer $GH_TOKEN" https://raw.githubusercontent.com/fgonzalezurriola/pudu-transcript/master/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/fgonzalezurriola/pudu-transcript/master/install.sh | sh
 ```
-
-The token is also passed to the installer so it can download private release
-assets.
 
 Set `PUDU_VERSION` to install a specific tag or `PUDU_INSTALL_DIR` to choose a
 different destination. The default command is `pudu-transcript` under

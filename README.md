@@ -6,3 +6,7 @@ sessions, then saves the transcript locally.
 
 This is an early prototype. See [DEV.md](DEV.md) for local development,
 packaging, and release builds.
+
+## Install
+
+Download the latest Linux or Windows build from [Releases](https://github.com/fgonzalezurriola/pudu-transcript/releases).

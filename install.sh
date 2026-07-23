@@ -34,11 +34,7 @@ trap cleanup EXIT INT TERM
 download() {
     download_url="$1"
     download_output="$2"
-    if [ -n "${GH_TOKEN:-}" ]; then
-        curl -fsSL --retry 3 -H "Authorization: Bearer $GH_TOKEN" "$download_url" -o "$download_output"
-    else
-        curl -fsSL --retry 3 "$download_url" -o "$download_output"
-    fi
+    curl -fsSL --retry 3 "$download_url" -o "$download_output"
 }
 
 echo "Downloading Pudu Transcript $VERSION..."
