@@ -1,12 +1,15 @@
-# Spanish translations for Pudu Tools.
+# Spanish translations for Pudu Transcript.
 
-app-logo-alt = Pudú de Pudu Tools
-app-title = Pudu Tools
+app-logo-alt = Mascota de Pudu Transcript
+app-title = Pudu Transcript
 app-subtitle = Convierte audio y vídeo en texto en unos simples pasos.
+ready-for-source = Listo para un archivo local o un enlace multimedia público
+job-accepted = Trabajo aceptado, preparando una sesión temporal
 
 local-file = Archivo local
 video-link = Enlace de vídeo
 choose-a-different-file = Elegir otro archivo
+choose-a-file = Elegir un archivo
 select-audio-or-video-file = Selecciona un archivo de audio o vídeo
 paste-link-to-public-video = Pega el enlace de un vídeo público
 
@@ -29,6 +32,7 @@ complete = completado
 estimated = estimado
 for-media = Para { $duration } de contenido
 estimate-after-upload = Aparecerá una estimación después de la carga
+saved-to = Guardado en
 
 privacy-notice = Aviso de privacidad
 privacy-description = La transcripción utiliza GPU de Google Colab. Tus archivos se suben a una sesión temporal de Colab para procesarlos; evita usar archivos sensibles, confidenciales o personales.
@@ -51,3 +55,8 @@ preparing-transcription-tools = Preparando las herramientas de transcripción
 converting-speech-to-text = Convirtiendo voz en texto
 saving-transcript-beside-file = Guardando la transcripción junto a tu archivo
 closing-temporary-session = Cerrando la sesión temporal
+
+settings = Configuración
+language = Idioma
+english = English
+spanish = Español

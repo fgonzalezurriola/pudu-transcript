@@ -40,6 +40,81 @@ button:disabled { cursor: default; }
   padding: 48px 24px 64px;
 }
 
+/* ── Settings control ── */
+.settings-area {
+  position: fixed;
+  top: 16px;
+  right: 16px;
+  z-index: 10;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+}
+
+.settings-button {
+  width: 38px;
+  height: 38px;
+  display: grid;
+  place-items: center;
+  border: 1px solid transparent;
+  border-radius: 50%;
+  color: var(--text-muted);
+  opacity: 0;
+  transform: translateY(-4px);
+  transition: opacity var(--transition), transform var(--transition), color var(--transition), background var(--transition), border-color var(--transition);
+}
+
+.settings-area:hover .settings-button,
+.settings-area:focus-within .settings-button {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+.settings-button:hover {
+  color: var(--text-primary);
+  background: var(--bg-card);
+  border-color: var(--border);
+}
+
+.settings-button svg {
+  width: 21px;
+  height: 21px;
+}
+
+.settings-menu {
+  min-width: 150px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg-card);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
+}
+
+.settings-menu strong {
+  display: block;
+  padding: 2px 8px 8px;
+  color: var(--text-secondary);
+  font-size: 0.8rem;
+  font-weight: 600;
+}
+
+.language-option {
+  width: 100%;
+  padding: 7px 8px;
+  border-radius: var(--radius-sm);
+  color: var(--text-muted);
+  font-size: 0.85rem;
+  text-align: left;
+  transition: background var(--transition), color var(--transition);
+}
+
+.language-option:hover,
+.language-option.selected {
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+}
+
 /* ── Centered container ── */
 .container {
   width: min(100%, 720px);

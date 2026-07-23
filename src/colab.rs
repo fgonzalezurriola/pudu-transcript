@@ -28,21 +28,6 @@ pub enum Stage {
 }
 
 impl Stage {
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Queued => "Queued",
-            Self::DownloadingSource => "Downloading source",
-            Self::Allocating => "Allocating T4",
-            Self::Uploading => "Uploading media",
-            Self::Installing => "Preparing Whisper",
-            Self::Transcribing => "Transcribing",
-            Self::Downloading => "Downloading transcript",
-            Self::CleaningUp => "Releasing runtime",
-            Self::Complete => "Complete",
-            Self::Failed => "Needs attention",
-        }
-    }
-
     pub const fn progress(self) -> u8 {
         match self {
             Self::Queued => 2,

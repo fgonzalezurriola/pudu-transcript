@@ -1,4 +1,5 @@
 mod colab;
+mod i18n;
 mod tools;
 
 use std::path::PathBuf;
@@ -9,6 +10,7 @@ use colab::{JobEvent, JobRequest, JobSource, Stage, TimeEstimate, WhisperModel};
 use dioxus::desktop::{Config, WindowBuilder};
 use dioxus::prelude::*;
 use futures_util::StreamExt as _;
+use i18n::{Language, text};
 
 const CSS: &str = include_str!("../assets/main.css");
 const LOGO: &[u8] = include_bytes!("../logo.png");
@@ -18,7 +20,7 @@ fn main() {
         .with_cfg(
             Config::new().with_menu(None).with_window(
                 WindowBuilder::new()
-                    .with_title("Pudu Tools")
+                    .with_title("Pudu Transcript")
                     .with_inner_size(dioxus::desktop::LogicalSize::new(1100.0, 780.0))
                     .with_min_inner_size(dioxus::desktop::LogicalSize::new(640.0, 600.0)),
             ),
@@ -41,23 +43,23 @@ struct JobStatus {
 }
 
 impl JobStatus {
-    fn ready() -> Self {
+    fn ready(language: Language) -> Self {
         Self {
             stage: Stage::Queued,
             running: false,
-            logs: vec!["Ready for a local file or public media URL".to_owned()],
+            logs: vec![text(language, "ready-for-source").to_owned()],
             estimate: None,
         }
     }
 
-    fn begin(&mut self) {
+    fn begin(&mut self, language: Language) {
         self.stage = Stage::Queued;
         self.running = true;
-        self.logs = vec!["Job accepted — preparing a disposable session".to_owned()];
+        self.logs = vec![text(language, "job-accepted").to_owned()];
         self.estimate = None;
     }
 
-    fn apply(&mut self, event: JobEvent) {
+    fn apply(&mut self, event: JobEvent, language: Language) {
         match event {
             JobEvent::Stage(next) => self.stage = next,
             JobEvent::Log(line) => self.logs.push(line),
@@ -67,7 +69,11 @@ impl JobStatus {
                 match outcome {
                     Ok(path) => {
                         self.stage = Stage::Complete;
-                        self.logs.push(format!("Saved to {}", path.display()));
+                        self.logs.push(format!(
+                            "{} {}",
+                            text(language, "saved-to"),
+                            path.display()
+                        ));
                     }
                     Err(error) => {
                         self.stage = Stage::Failed;
@@ -81,6 +87,7 @@ impl JobStatus {
 
 #[derive(Clone, PartialEq)]
 struct UiState {
+    language: Signal<Language>,
     input: Signal<Option<PathBuf>>,
     url: Signal<String>,
     source_mode: Signal<SourceMode>,
@@ -93,6 +100,14 @@ struct UiState {
 }
 
 impl UiState {
+    fn language(&self) -> Language {
+        (self.language)()
+    }
+
+    fn text(&self, key: &'static str) -> &'static str {
+        text(self.language(), key)
+    }
+
     fn input(&self) -> Option<PathBuf> {
         (self.input)()
     }
@@ -142,7 +157,9 @@ impl UiState {
 
 #[component]
 fn App() -> Element {
-    let mut job = use_signal(JobStatus::ready);
+    let language = use_signal(Language::from_system);
+    let initial_language = language();
+    let mut job = use_signal(|| JobStatus::ready(initial_language));
     let input = use_signal(|| None::<PathBuf>);
     let url = use_signal(String::new);
     let source_mode = use_signal(|| SourceMode::Local);
@@ -159,12 +176,13 @@ fn App() -> Element {
     let events = use_coroutine(
         move |mut receiver: UnboundedReceiver<JobEvent>| async move {
             while let Some(event) = receiver.next().await {
-                job.write().apply(event);
+                job.write().apply(event, language());
             }
         },
     );
 
-    let state = UiState {
+    let mut state = UiState {
+        language,
         input,
         url,
         source_mode,
@@ -177,18 +195,55 @@ fn App() -> Element {
     };
 
     let progress = state.stage().progress();
+    let mut show_settings = use_signal(|| false);
+    let settings_label = state.text("settings");
+    let logo_alt = state.text("app-logo-alt");
+    let progress_label = format!("{progress}% {}", state.text("complete"));
 
     rsx! {
         style { {CSS} }
         div { class: "app",
+            div { class: "settings-area",
+                button {
+                    class: "settings-button",
+                    title: settings_label,
+                    aria_label: settings_label,
+                    onclick: move |_| show_settings.set(!show_settings()),
+                    svg {
+                        view_box: "0 0 24 24",
+                        fill: "none",
+                        stroke: "currentColor",
+                        stroke_width: "1.8",
+                        stroke_linecap: "round",
+                        stroke_linejoin: "round",
+                        path { d: "M12 15.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7Z" }
+                        path { d: "M19.4 15a1.7 1.7 0 0 0 .34 1.88l.06.06-1.7 1.7-.06-.06a1.7 1.7 0 0 0-1.88-.34 1.7 1.7 0 0 0-1.03 1.56V20h-2.4v-.2a1.7 1.7 0 0 0-1.03-1.56 1.7 1.7 0 0 0-1.88.34l-.06.06-1.7-1.7.06-.06A1.7 1.7 0 0 0 8.46 15a1.7 1.7 0 0 0-1.56-1.03H6.7v-2.4h.2A1.7 1.7 0 0 0 8.46 10a1.7 1.7 0 0 0-.34-1.88l-.06-.06 1.7-1.7.06.06a1.7 1.7 0 0 0 1.88.34A1.7 1.7 0 0 0 12.73 5.2V5h2.4v.2a1.7 1.7 0 0 0 1.03 1.56 1.7 1.7 0 0 0 1.88-.34l.06-.06 1.7 1.7-.06.06a1.7 1.7 0 0 0-.34 1.88 1.7 1.7 0 0 0 1.56 1.03h.2v2.4h-.2A1.7 1.7 0 0 0 19.4 15Z" }
+                    }
+                }
+                if show_settings() {
+                    div { class: "settings-menu",
+                        strong { {state.text("language")} }
+                        button {
+                            class: if state.language() == Language::English { "language-option selected" } else { "language-option" },
+                            onclick: move |_| state.language.set(Language::English),
+                            {state.text("english")}
+                        }
+                        button {
+                            class: if state.language() == Language::Spanish { "language-option selected" } else { "language-option" },
+                            onclick: move |_| state.language.set(Language::Spanish),
+                            {state.text("spanish")}
+                        }
+                    }
+                }
+            }
             div { class: "container",
                 // ── Pudú mascot ──
-                div { class: "logo-wrap", img { src: "{logo}", alt: "Sonda pudú" } }
+                div { class: "logo-wrap", img { src: "{logo}", alt: logo_alt } }
 
                 // ── Title ──
-                h1 { class: "app-title", "Pudu Tools" }
+                h1 { class: "app-title", {state.text("app-title")} }
                 p { class: "app-subtitle",
-                    "Turn audio and video into text in a few simple steps."
+                    {state.text("app-subtitle")}
                 }
 
                 // ── Main interaction card ──
@@ -203,22 +258,22 @@ fn App() -> Element {
                     div { class: "running-section",
                         // Status bar
                         div { class: "status-bar",
-                            StatusRing { progress, label: state.stage().label() }
+                            StatusRing { progress, label: ui_stage_label(state.language(), state.stage()) }
                             div { class: "status-info",
-                                strong { "{ui_stage_label(state.stage())}" }
-                                small { "{progress}% complete" }
+                                strong { "{ui_stage_label(state.language(), state.stage())}" }
+                                small { {progress_label} }
                             }
                         }
 
                         details { class: "advanced-card",
-                            summary { "Advanced Details" }
+                            summary { {state.text("advanced-details")} }
                             div { class: "advanced-content",
                                 div { class: "pipeline-card",
-                                    h2 { class: "section-heading", "Progress Details" }
-                                    Pipeline { current: state.stage(), estimate: state.estimate() }
+                                    h2 { class: "section-heading", {state.text("progress-details")} }
+                                    Pipeline { current: state.stage(), estimate: state.estimate(), language: state.language() }
                                 }
                                 div { class: "log-card",
-                                    h2 { class: "section-heading", "Activity Log" }
+                                    h2 { class: "section-heading", {state.text("activity-log")} }
                                     LogView { lines: state.logs() }
                                 }
                             }
@@ -228,9 +283,9 @@ fn App() -> Element {
 
                 // ── Privacy disclaimer ──
                 aside { class: "privacy-note",
-                    strong { "Privacy Notice" }
+                    strong { {state.text("privacy-notice")} }
                     p {
-                        "Transcription uses Google Colab GPUs. Your media is uploaded to a temporary Colab session for processing, so avoid using sensitive, confidential, or personal files."
+                        {state.text("privacy-description")}
                     }
                 }
             }
@@ -241,11 +296,12 @@ fn App() -> Element {
 #[component]
 fn SourcePicker(state: UiState, compact: bool) -> Element {
     let has_file = state.input().is_some();
+    let language = state.language();
     rsx! {
         div { class: "source-picker",
             div { class: "source-tabs",
-                button { class: if state.source_mode() == SourceMode::Local { "selected" } else { "" }, disabled: state.running(), onclick: move |_| state.source_mode.set(SourceMode::Local), "Local File" }
-                button { class: if state.source_mode() == SourceMode::Url { "selected" } else { "" }, disabled: state.running() || !state.yt_dlp_ready, onclick: move |_| state.source_mode.set(SourceMode::Url), "Video Link" }
+                button { class: if state.source_mode() == SourceMode::Local { "selected" } else { "" }, disabled: state.running(), onclick: move |_| state.source_mode.set(SourceMode::Local), {state.text("local-file")} }
+                button { class: if state.source_mode() == SourceMode::Url { "selected" } else { "" }, disabled: state.running() || !state.yt_dlp_ready, onclick: move |_| state.source_mode.set(SourceMode::Url), {state.text("video-link")} }
             }
             if state.source_mode() == SourceMode::Local {
                 button {
@@ -253,8 +309,8 @@ fn SourcePicker(state: UiState, compact: bool) -> Element {
                     disabled: state.running(),
                     onclick: move |_| choose_file(state.input),
                     span { class: "file-icon", if has_file { "✓" } else { "↥" } }
-                    div { strong { "{input_name(state.input())}" }
-                        small { if has_file { "Choose a different file" } else { "Select an audio or video file" } }
+                    div { strong { "{input_name(state.input(), language)}" }
+                        small { if has_file { {state.text("choose-a-different-file")} } else { {state.text("select-audio-or-video-file")} } }
                     }
                 }
             } else {
@@ -268,7 +324,7 @@ fn SourcePicker(state: UiState, compact: bool) -> Element {
                             disabled: state.running(),
                             oninput: move |event| state.url.set(event.value()),
                         }
-                        small { "Paste a link to one public video" }
+                        small { {state.text("paste-link-to-public-video")} }
                     }
                 }
             }
@@ -280,9 +336,9 @@ fn SourcePicker(state: UiState, compact: bool) -> Element {
 fn ModelPicker(state: UiState) -> Element {
     rsx! {
         div { class: "model-picker",
-            div { span { "Transcription Quality" } small { "Choose faster results or higher accuracy" } }
-            button { class: if state.model() == WhisperModel::LargeV3Turbo { "selected" } else { "" }, disabled: state.running(), onclick: move |_| state.model.set(WhisperModel::LargeV3Turbo), "Faster" }
-            button { class: if state.model() == WhisperModel::LargeV3 { "selected" } else { "" }, disabled: state.running(), onclick: move |_| state.model.set(WhisperModel::LargeV3), "More Accurate" }
+            div { span { {state.text("transcription-quality")} } small { {state.text("choose-faster-or-more-accurate")} } }
+            button { class: if state.model() == WhisperModel::LargeV3Turbo { "selected" } else { "" }, disabled: state.running(), onclick: move |_| state.model.set(WhisperModel::LargeV3Turbo), {state.text("faster")} }
+            button { class: if state.model() == WhisperModel::LargeV3 { "selected" } else { "" }, disabled: state.running(), onclick: move |_| state.model.set(WhisperModel::LargeV3), {state.text("more-accurate")} }
         }
     }
 }
@@ -297,20 +353,20 @@ fn StartButton(state: UiState) -> Element {
             class: "start-button",
             disabled: !can_start,
             onclick: move |_| start_job(&state),
-            if state.running() { "Transcribing…" } else if !state.colab_ready || !source_tool_ready { "Setup Required" } else { "Start Transcription" }
+            if state.running() { {state.text("transcribing")} } else if !state.colab_ready || !source_tool_ready { {state.text("setup-required")} } else { {state.text("start-transcription")} }
         }
         if !state.colab_ready || !state.yt_dlp_ready || !state.deno_ready {
-            p { class: "setup-hint", "Some required components are not available." }
+            p { class: "setup-hint", {state.text("missing-components")} }
             details { class: "setup-details",
-                summary { "Technical Setup Details" }
-                p { "Run scripts/package-sidecars.sh or install the missing commands on PATH." }
+                summary { {state.text("technical-setup-details")} }
+                p { {state.text("setup-instructions")} }
             }
         }
     }
 }
 
 #[component]
-fn Pipeline(current: Stage, estimate: Option<TimeEstimate>) -> Element {
+fn Pipeline(current: Stage, estimate: Option<TimeEstimate>, language: Language) -> Element {
     let stages = [
         Stage::DownloadingSource,
         Stage::Allocating,
@@ -325,15 +381,15 @@ fn Pipeline(current: Stage, estimate: Option<TimeEstimate>) -> Element {
         ol { class: "pipeline-list",
             for (index, stage) in stages.into_iter().enumerate() {
                 li { class: if stage.progress() <= current_progress { "passed" } else { "" },
-                    span { "{index + 1}" } div { strong { "{ui_stage_label(stage)}" } small { "{pipeline_note(stage)}" } }
+                    span { "{index + 1}" } div { strong { "{ui_stage_label(language, stage)}" } small { "{pipeline_note(language, stage)}" } }
                     if stage == Stage::Transcribing {
                         if let Some(value) = estimate {
                             div { class: "time-estimate",
-                                strong { "~{colab::format_time(value.processing_seconds)} estimated" }
-                                small { "For {colab::format_time(value.media_seconds)} of media" }
+                                strong { {format!("~{} {}", colab::format_time(value.processing_seconds), text(language, "estimated"))} }
+                                small { {format_media(language, value.media_seconds)} }
                             }
                         } else {
-                            div { class: "time-estimate pending", small { "An estimate will appear after upload" } }
+                            div { class: "time-estimate pending", small { {text(language, "estimate-after-upload")} } }
                         }
                     }
                 }
@@ -380,7 +436,7 @@ fn start_job(ui: &UiState) {
     };
     let sender = ui.events.tx();
     let mut job = ui.job;
-    job.write().begin();
+    job.write().begin(ui.language());
     thread::spawn(move || {
         colab::run_job(&request, |event| {
             let _ = sender.unbounded_send(event);
@@ -388,9 +444,9 @@ fn start_job(ui: &UiState) {
     });
 }
 
-fn input_name(input: Option<PathBuf>) -> String {
+fn input_name(input: Option<PathBuf>, language: Language) -> String {
     input.map_or_else(
-        || "Choose a File".to_owned(),
+        || text(language, "choose-a-file").to_owned(),
         |path| {
             path.file_name().map_or_else(
                 || path.display().to_string(),
@@ -400,30 +456,34 @@ fn input_name(input: Option<PathBuf>) -> String {
     )
 }
 
-const fn ui_stage_label(stage: Stage) -> &'static str {
+fn ui_stage_label(language: Language, stage: Stage) -> &'static str {
     match stage {
-        Stage::Queued => "Getting Ready",
-        Stage::DownloadingSource => "Retrieving Video",
-        Stage::Allocating => "Starting Transcription Service",
-        Stage::Uploading => "Sending Your File",
-        Stage::Installing => "Preparing Transcription",
-        Stage::Transcribing => "Creating Transcript",
-        Stage::Downloading => "Saving Transcript",
-        Stage::CleaningUp => "Finishing Up",
-        Stage::Complete => "Transcript Ready",
-        Stage::Failed => "Something Went Wrong",
+        Stage::Queued => text(language, "getting-ready"),
+        Stage::DownloadingSource => text(language, "retrieving-video"),
+        Stage::Allocating => text(language, "starting-transcription-service"),
+        Stage::Uploading => text(language, "sending-your-file"),
+        Stage::Installing => text(language, "preparing-transcription"),
+        Stage::Transcribing => text(language, "creating-transcript"),
+        Stage::Downloading => text(language, "saving-transcript"),
+        Stage::CleaningUp => text(language, "finishing-up"),
+        Stage::Complete => text(language, "transcript-ready"),
+        Stage::Failed => text(language, "something-went-wrong"),
     }
 }
 
-const fn pipeline_note(stage: Stage) -> &'static str {
+fn pipeline_note(language: Language, stage: Stage) -> &'static str {
     match stage {
-        Stage::DownloadingSource => "Retrieving the selected video",
-        Stage::Allocating => "Starting a secure temporary session",
-        Stage::Uploading => "Sending the media for processing",
-        Stage::Installing => "Preparing the transcription tools",
-        Stage::Transcribing => "Converting speech into text",
-        Stage::Downloading => "Saving the transcript beside your file",
-        Stage::CleaningUp => "Closing the temporary session",
+        Stage::DownloadingSource => text(language, "retrieving-selected-video"),
+        Stage::Allocating => text(language, "starting-secure-temporary-session"),
+        Stage::Uploading => text(language, "sending-media-for-processing"),
+        Stage::Installing => text(language, "preparing-transcription-tools"),
+        Stage::Transcribing => text(language, "converting-speech-to-text"),
+        Stage::Downloading => text(language, "saving-transcript-beside-file"),
+        Stage::CleaningUp => text(language, "closing-temporary-session"),
         _ => "",
     }
+}
+
+fn format_media(language: Language, seconds: f64) -> String {
+    text(language, "for-media").replace("{ $duration }", &colab::format_time(seconds))
 }
