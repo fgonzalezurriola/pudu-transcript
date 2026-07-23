@@ -6,8 +6,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::tools;
 
-const YT_DLP_ENV: &str = "SONDA_YT_DLP_PATH";
-const DENO_ENV: &str = "SONDA_DENO_PATH";
+const YT_DLP_ENV: &str = "PUDU_TRANSCRIPT_YT_DLP_PATH";
+const DENO_ENV: &str = "PUDU_TRANSCRIPT_DENO_PATH";
 
 #[derive(Clone, Debug)]
 pub enum JobSource {
@@ -49,8 +49,10 @@ impl TemporaryDirectory {
         let timestamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |duration| duration.as_nanos());
-        let path =
-            std::env::temp_dir().join(format!("sonda-download-{}-{timestamp}", std::process::id()));
+        let path = std::env::temp_dir().join(format!(
+            "pudu-transcript-download-{}-{timestamp}",
+            std::process::id()
+        ));
         fs::create_dir_all(&path)
             .map_err(|error| format!("Could not create the download directory: {error}"))?;
         Ok(Self {

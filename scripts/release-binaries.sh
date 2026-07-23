@@ -28,6 +28,10 @@ esac
 
 DIST_ROOT="$ROOT/dist/releases"
 mkdir -p "$DIST_ROOT"
+# Keep the release directory limited to artifacts produced by this run.
+find "$DIST_ROOT" -maxdepth 1 -type f \
+  \( -name '*-x86_64-linux.tar.gz' -o -name '*-x86_64-windows.zip' \) \
+  -delete
 rm -f "$DIST_ROOT/SHA256SUMS"
 
 if [[ "$MODE" != "--linux" ]] && ! cargo xwin --version >/dev/null 2>&1; then
@@ -37,7 +41,7 @@ if [[ "$MODE" != "--linux" ]] && ! cargo xwin --version >/dev/null 2>&1; then
 fi
 
 package_linux() {
-  local package="sonda-$RELEASE_ARCH-linux"
+  local package="pudu-transcript-$RELEASE_ARCH-linux"
   local stage="$DIST_ROOT/$package"
 
   cargo build \
@@ -48,15 +52,15 @@ package_linux() {
   rm -rf "$stage"
   mkdir -p "$stage"
   install -m 755 \
-    "$ROOT/target/$LINUX_TARGET/release/colab-transcriber-prototype" \
-    "$stage/sonda"
+    "$ROOT/target/$LINUX_TARGET/release/pudu-transcript" \
+    "$stage/pudu-transcript"
 
   tar -C "$DIST_ROOT" -czf "$DIST_ROOT/$package.tar.gz" "$package"
   rm -rf "$stage"
 }
 
 package_windows() {
-  local package="sonda-$RELEASE_ARCH-windows"
+  local package="pudu-transcript-$RELEASE_ARCH-windows"
   local stage="$DIST_ROOT/$package"
 
   rustup target add "$WINDOWS_TARGET"
@@ -68,8 +72,8 @@ package_windows() {
   rm -rf "$stage"
   mkdir -p "$stage"
   install -m 755 \
-    "$ROOT/target/$WINDOWS_TARGET/release/colab-transcriber-prototype.exe" \
-    "$stage/sonda.exe"
+    "$ROOT/target/$WINDOWS_TARGET/release/pudu-transcript.exe" \
+    "$stage/pudu-transcript.exe"
 
   (
     cd "$DIST_ROOT"
@@ -95,7 +99,7 @@ esac
 (
   cd "$DIST_ROOT"
   shopt -s nullglob
-  artifacts=(sonda-*.tar.gz sonda-*.zip)
+  artifacts=(pudu-transcript-*.tar.gz pudu-transcript-*.zip)
   if ((${#artifacts[@]})); then
     sha256sum "${artifacts[@]}" > SHA256SUMS
   fi

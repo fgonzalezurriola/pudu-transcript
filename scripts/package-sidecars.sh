@@ -17,7 +17,7 @@ esac
 SOURCE_ROOT="$ROOT/.sidecar-src"
 BUILD_ROOT="$ROOT/.sidecar-build"
 SIDECAR_ROOT="$ROOT/sidecars/$TARGET_DIR"
-DIST_ROOT="$ROOT/dist/sonda-$TARGET_DIR"
+DIST_ROOT="$ROOT/dist/pudu-transcript-$TARGET_DIR"
 mkdir -p "$SOURCE_ROOT" "$BUILD_ROOT" "$SIDECAR_ROOT" "$DIST_ROOT/libexec"
 
 checkout() {
@@ -80,7 +80,7 @@ curl -fL "https://raw.githubusercontent.com/denoland/deno/v$DENO_VERSION/LICENSE
   -o "$DENO_BUILD/LICENSE.md"
 
 cargo build --manifest-path "$ROOT/Cargo.toml" --release
-install -m 755 "$ROOT/target/release/colab-transcriber-prototype" "$DIST_ROOT/sonda"
+install -m 755 "$ROOT/target/release/pudu-transcript" "$DIST_ROOT/pudu-transcript"
 install -m 755 "$SIDECAR_ROOT/colab" "$DIST_ROOT/libexec/colab"
 install -m 755 "$SIDECAR_ROOT/yt-dlp" "$DIST_ROOT/libexec/yt-dlp"
 install -m 755 "$SIDECAR_ROOT/deno" "$DIST_ROOT/libexec/deno"
@@ -90,4 +90,4 @@ cp "$SOURCE_ROOT/yt-dlp/LICENSE" "$DIST_ROOT/YT-DLP-LICENSE"
 cp "$SOURCE_ROOT/yt-dlp/THIRD_PARTY_LICENSES.txt" "$DIST_ROOT/YT-DLP-THIRD-PARTY-LICENSES"
 cp "$DENO_BUILD/LICENSE.md" "$DIST_ROOT/DENO-LICENSE"
 
-echo "Packaged Sonda at: $DIST_ROOT"
+echo "Packaged Pudu Transcript at: $DIST_ROOT"

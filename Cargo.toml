@@ -19,7 +19,7 @@ todo = "warn"
 unimplemented = "warn"
 
 [package]
-name = "colab-transcriber-prototype"
+name = "pudu-transcript"
 version = "0.1.0"
 edition.workspace = true
 license.workspace = true
@@ -36,7 +36,7 @@ rfd = "0.17.2"
 workspace = true
 
 [patch.crates-io]
-# Dioxus pulls these crates with Linux global-shortcut support enabled. Sonda
+# Dioxus pulls these crates with Linux global-shortcut support enabled. Pudu Transcript
 # does not register global shortcuts, so keep the GTK functionality without
 # requiring the optional system libxdo development package.
 muda = { path = "vendor/muda" }

@@ -1,18 +1,18 @@
-# Sonda Domain Context
+# Pudu Transcript Domain Context
 
 ## Purpose
 
-Sonda is a desktop prototype for turning one audio or video source into one Spanish plain-text transcript by running OpenAI Whisper on a disposable Google Colab GPU runtime.
+Pudu Transcript is a desktop application for turning one audio or video source into one Spanish plain-text transcript by running OpenAI Whisper on a disposable Google Colab GPU runtime.
 
-The prototype explores a one-click, headless Colab workflow. The user chooses a source and transcription quality; Sonda handles source preparation, runtime allocation, upload, transcription, transcript download, and cleanup.
+The application provides a one-click, headless Colab workflow. The user chooses a source and transcription quality; Pudu Transcript handles source preparation, runtime allocation, upload, transcription, transcript download, and cleanup.
 
 The Rust application is the current source of truth for product behavior. `transcripciones_mi.py` is the historical Colab notebook workflow from which the desktop prototype evolved; it is reference material, not the active execution path.
 
 ## Glossary
 
-### Sonda
+### Pudu Transcript
 
-The desktop application and user-facing product. Sonda is implemented with Dioxus and keeps all UI state in memory.
+The desktop application and user-facing product. Pudu Transcript is implemented with Dioxus and keeps all UI state in memory.
 
 ### Transcription job
 
@@ -37,7 +37,7 @@ For a local source, the prepared input refers directly to the selected file. For
 
 ### Temporary download
 
-The media downloaded for a URL source into a unique directory under the operating system's temporary directory. Sonda owns this directory and removes it after the job, including failure paths where possible.
+The media downloaded for a URL source into a unique directory under the operating system's temporary directory. Pudu Transcript owns this directory and removes it after the job, including failure paths where possible.
 
 ### Disposable runtime
 
@@ -63,7 +63,7 @@ Transcript placement follows the source:
 - Local source: beside the selected media file, using the same stem and a `.txt` extension.
 - URL source: in the user's `Downloads` directory when `HOME` is available; otherwise in the current directory.
 
-Sonda never overwrites an existing transcript. It appends `-2`, `-3`, and so on until an available filename is found.
+Pudu Transcript never overwrites an existing transcript. It appends `-2`, `-3`, and so on until an available filename is found.
 
 ### Stage
 
@@ -87,15 +87,15 @@ A message emitted by the job runner and reduced into the in-memory UI status. Ev
 
 ### Sidecar
 
-An external executable used by Sonda:
+An external executable used by Pudu Transcript:
 
 - `colab` — allocates and controls the remote runtime.
 - `yt-dlp` — downloads URL sources.
 - `deno` — optional JavaScript runtime supplied to yt-dlp for extraction support.
 
-Sonda resolves each tool in this order:
+Pudu Transcript resolves each tool in this order:
 
-1. Its `SONDA_*_PATH` environment override.
+1. Its `PUDU_TRANSCRIPT_*_PATH` environment override.
 2. An adjacent `libexec` directory in a packaged distribution.
 3. `sidecars/<architecture>-<operating-system>/` during development.
 4. The user's `PATH`.
@@ -104,7 +104,7 @@ On Windows, executable names use the `.exe` suffix.
 
 ### Portable Linux distribution
 
-The output of `scripts/package-sidecars.sh`. It contains the Sonda binary, pinned standalone sidecars, and their required license files under `dist/sonda-x86_64-linux`.
+The output of `scripts/package-sidecars.sh`. It contains the Pudu Transcript binary, pinned standalone sidecars, and their required license files under `dist/pudu-transcript-x86_64-linux`.
 
 The upstream Colab CLI, yt-dlp, and Deno revisions are pinned in `sidecars.lock` for reproducible packaging.
 
@@ -119,11 +119,11 @@ Release archives do not currently bundle sidecars. Their users must provide the 
 1. Validate and prepare the selected source.
 2. For a URL source, download one eligible media item with yt-dlp.
 3. Allocate a named Colab runtime with a T4 GPU.
-4. Upload the prepared input to `/content/sonda_input.<extension>`.
+4. Upload the prepared input to `/content/pudu-transcript_input.<extension>`.
 5. Probe media duration when possible and emit an estimate.
 6. Install `openai-whisper` in the disposable runtime.
 7. Execute a generated Python script that requires CUDA and transcribes in Spanish with FP16 enabled.
-8. Write the remote transcript to `/content/sonda_transcript.txt`.
+8. Write the remote transcript to `/content/pudu-transcript_transcript.txt`.
 9. Download the transcript to its collision-safe local destination.
 10. Stop the Colab runtime.
 11. Remove temporary URL media.

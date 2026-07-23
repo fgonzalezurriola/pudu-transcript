@@ -11,7 +11,7 @@ use crate::tools;
 pub use source::JobSource;
 use source::{PreparationEvent, PreparedInput};
 
-const COLAB_ENV: &str = "SONDA_COLAB_PATH";
+const COLAB_ENV: &str = "PUDU_TRANSCRIPT_COLAB_PATH";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stage {
@@ -123,8 +123,8 @@ pub fn run_job(request: &JobRequest, mut emit: impl FnMut(JobEvent)) {
         .extension()
         .and_then(|extension| extension.to_str())
         .unwrap_or("media");
-    let remote_input = format!("/content/sonda_input.{extension}");
-    let remote_output = "/content/sonda_transcript.txt";
+    let remote_input = format!("/content/pudu-transcript_input.{extension}");
+    let remote_output = "/content/pudu-transcript_transcript.txt";
     let result = run_pipeline(
         &prepared,
         request.model,
@@ -295,13 +295,13 @@ result = subprocess.run(
     capture_output=True,
     text=True,
 )
-print("SONDA_DURATION=" + str(float(json.loads(result.stdout)["format"]["duration"])))
+print("PUDU_TRANSCRIPT_DURATION=" + str(float(json.loads(result.stdout)["format"]["duration"])))
 "#
     );
     let output = colab(&["exec", "-s", session, "--timeout", "60"], Some(&script))?;
     output
         .lines()
-        .find_map(|line| line.trim().strip_prefix("SONDA_DURATION="))
+        .find_map(|line| line.trim().strip_prefix("PUDU_TRANSCRIPT_DURATION="))
         .ok_or_else(|| "ffprobe did not return a media duration".to_owned())?
         .parse::<f64>()
         .map_err(|error| format!("Could not parse the media duration: {error}"))
@@ -311,7 +311,7 @@ fn session_name() -> String {
     let timestamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |duration| duration.as_secs());
-    format!("sonda-{timestamp}-{}", std::process::id())
+    format!("pudu-transcript-{timestamp}-{}", std::process::id())
 }
 
 fn short_output(label: &str, output: &str) -> String {

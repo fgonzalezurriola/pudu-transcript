@@ -4,7 +4,7 @@ set -eu
 REPOSITORY="${PUDU_REPOSITORY:-fgonzalezurriola/pudu-transcript}"
 VERSION="${PUDU_VERSION:-latest}"
 INSTALL_DIR="${PUDU_INSTALL_DIR:-${HOME:-}/.local/bin}"
-ARCHIVE="sonda-x86_64-linux.tar.gz"
+ARCHIVE="pudu-transcript-x86_64-linux.tar.gz"
 
 if [ -z "${HOME:-}" ] && [ -z "${PUDU_INSTALL_DIR:-}" ]; then
     echo "HOME is not set. Set PUDU_INSTALL_DIR to choose an install directory." >&2
@@ -55,7 +55,7 @@ fi
 
 tar -xzf "$TEMP_DIR/$ARCHIVE" -C "$TEMP_DIR"
 mkdir -p "$INSTALL_DIR"
-install -m 755 "$TEMP_DIR/sonda-x86_64-linux/sonda" "$INSTALL_DIR/pudu-transcript"
+install -m 755 "$TEMP_DIR/pudu-transcript-x86_64-linux/pudu-transcript" "$INSTALL_DIR/pudu-transcript"
 
 echo "Installed Pudu Transcript to $INSTALL_DIR/pudu-transcript"
 case ":${PATH:-}:" in
