@@ -7,10 +7,13 @@ source "$ROOT/packaging/distribution-manifest.sh"
 TAG="${1:?Usage: scripts/publish-release.sh <tag>}"
 DIST_ROOT="$ROOT/dist/releases"
 
+shopt -s nullglob
 assets=(
-  "$DIST_ROOT/$PUDU_LINUX_ARCHIVE"
   "$DIST_ROOT/$PUDU_MANIFEST_FILE"
-  "$DIST_ROOT/$PUDU_CHECKSUMS_FILE"
+  "$DIST_ROOT"/*.tar.gz
+  "$DIST_ROOT"/*.dmg
+  "$DIST_ROOT"/*.zip
+  "$DIST_ROOT"/SHA256SUMS*
 )
 
 for asset in "${assets[@]}"; do

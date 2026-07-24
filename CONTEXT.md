@@ -111,7 +111,7 @@ The upstream Colab CLI, yt-dlp, and Deno revisions are pinned in `sidecars.lock`
 
 A self-contained x86_64 Linux archive produced by `scripts/release-linux.sh`. It contains the Pudu Transcript binary, the `colab`, `yt-dlp`, and Deno sidecars under `libexec`, and the required license files.
 
-Windows releases are intentionally deferred until the official Colab CLI supports Windows.
+The macOS distribution is an `.app` packaged in a compressed `.dmg` and `.zip`, with sidecars under the app bundle's resources. The Windows distribution is a native executable and native `yt-dlp`/Deno sidecars; its Linux `colab` sidecar is installed into an Ubuntu WSL distribution by `install-windows.ps1`.
 
 ### Distribution manifest
 
@@ -182,6 +182,9 @@ The following are intentionally outside the current domain:
 - `transcripciones_mi.py` — historical Drive-based notebook workflow.
 - `scripts/package-sidecars.sh` — portable x86_64 Linux distribution with pinned sidecars.
 - `scripts/release-linux.sh` — self-contained x86_64 Linux release archive with pinned sidecars.
+- `scripts/package-macos.sh` — macOS `.app`, compressed DMG, and ZIP with pinned sidecars.
+- `scripts/package-windows.ps1` — Windows ZIP with native sidecars and the Linux Colab sidecar for WSL.
+- `scripts/install-windows.ps1` — installs the Windows package and copies Colab into Ubuntu WSL.
 - `scripts/publish-release.sh` — validated GitHub release publication from the canonical artifact set.
 - `packaging/distribution-manifest.sh` — canonical release artifact names shared by packaging, publishing, and installation.
 - `packaging/colab_entry.py` — PyInstaller entry point for the bundled Colab CLI.

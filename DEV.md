@@ -38,6 +38,30 @@ The app resolves tools in this order:
 3. Development sidecars under `sidecars/<architecture>-linux`.
 4. The user's `PATH`.
 
+## Build the macOS DMG
+
+Run this on macOS. It builds the app and pinned sidecars for the current
+architecture, then creates a compressed DMG and a ZIP under `dist/releases/`:
+
+```bash
+bash scripts/package-macos.sh
+```
+
+Set `MACOS_SIGNING_IDENTITY` to sign the app. Set `APPLE_NOTARY_PROFILE` to
+submit the DMG to Apple's notarization service and staple the result.
+
+## Build the Windows package
+
+The Windows app runs natively, while the Colab CLI runs inside an Ubuntu WSL
+distribution. Build this on Windows after creating the Linux Colab sidecar:
+
+```powershell
+.\scripts\package-windows.ps1
+```
+
+The generated ZIP contains `install-windows.ps1`, native `yt-dlp.exe` and Deno,
+plus the Linux `colab` sidecar that the installer copies into WSL.
+
 ## Build the Linux release archive
 
 ```bash
@@ -64,8 +88,9 @@ git tag v0.1.0
 git push origin v0.1.0
 ```
 
-GitHub Actions builds both archives, verifies `SHA256SUMS`, and publishes the
-GitHub release with generated notes.
+GitHub Actions builds the Linux archive, macOS DMGs for Apple Silicon and Intel,
+and the Windows ZIP. It verifies the checksums and publishes the complete
+release with generated notes.
 
 The Linux installer always downloads the latest release:
 

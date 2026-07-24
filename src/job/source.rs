@@ -219,10 +219,12 @@ fn command_failure(name: &str, output: &std::process::Output) -> String {
 }
 
 fn output_for_download(input: &Path) -> Result<PathBuf, String> {
-    let directory = std::env::var_os("HOME").map_or_else(
-        || std::env::current_dir().map_err(|error| error.to_string()),
-        |home| Ok(PathBuf::from(home).join("Downloads")),
-    )?;
+    let directory = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map_or_else(
+            || std::env::current_dir().map_err(|error| error.to_string()),
+            |home| Ok(PathBuf::from(home).join("Downloads")),
+        )?;
     fs::create_dir_all(&directory)
         .map_err(|error| format!("Could not create {}: {error}", directory.display()))?;
     let stem = input

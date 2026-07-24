@@ -1,6 +1,5 @@
 use std::fmt::Write as _;
 use std::io::Write as _;
-use std::path::Path;
 use std::process::Stdio;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -64,8 +63,8 @@ fn run_pipeline(
     emit(JobEvent::Log(short_output("T4 runtime ready", &output)));
 
     emit(JobEvent::Stage(Stage::Uploading));
-    let input = path_text(&request.input)?;
-    let output = colab(&["upload", "-s", session, input, remote_input], None)?;
+    let input = tools::path_for_colab(&request.input)?;
+    let output = colab(&["upload", "-s", session, &input, remote_input], None)?;
     emit(JobEvent::Log(short_output("Media uploaded", &output)));
 
     if let Ok(media_seconds) = probe_duration(session, remote_input) {
@@ -91,9 +90,9 @@ fn run_pipeline(
     )));
 
     emit(JobEvent::Stage(Stage::Downloading));
-    let output_path = path_text(&request.output)?;
+    let output_path = tools::path_for_colab(&request.output)?;
     let output = colab(
-        &["download", "-s", session, remote_output, output_path],
+        &["download", "-s", session, remote_output, &output_path],
         None,
     )?;
     emit(JobEvent::Log(short_output(
@@ -227,9 +226,4 @@ pub(super) fn format_time(seconds: f64) -> String {
         let minutes = ((seconds % 3_600.0) / 60.0).floor();
         format!("{hours:.0}h {minutes:.0}m")
     }
-}
-
-fn path_text(path: &Path) -> Result<&str, String> {
-    path.to_str()
-        .ok_or_else(|| format!("The path is not valid UTF-8: {}", path.display()))
 }

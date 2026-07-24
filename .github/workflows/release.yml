@@ -13,8 +13,8 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  release:
-    name: Build and publish release
+  linux:
+    name: Build Linux release
     runs-on: ubuntu-latest
 
     steps:
@@ -59,6 +59,126 @@ jobs:
       - name: Verify release checksums
         working-directory: dist/releases
         run: sha256sum -c SHA256SUMS
+
+      - name: Upload Linux release files
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-release
+          path: dist/releases/*
+
+      - name: Upload Linux Colab sidecar
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-colab-sidecar
+          path: sidecars/x86_64-linux/colab
+
+  macos:
+    name: Build macOS release (${{ matrix.arch }})
+    strategy:
+      matrix:
+        include:
+          - arch: arm64
+            runner: macos-15
+          - arch: x86_64
+            runner: macos-15-intel
+    runs-on: ${{ matrix.runner }}
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          version: latest
+
+      - name: Build macOS DMG
+        run: bash scripts/package-macos.sh
+
+      - name: Upload macOS release files
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-release-${{ matrix.arch }}
+          path: dist/releases/*
+
+  windows:
+    name: Build Windows release
+    needs: linux
+    runs-on: windows-latest
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Download Linux Colab sidecar
+        uses: actions/download-artifact@v4
+        with:
+          name: linux-colab-sidecar
+          path: artifact
+
+      - name: Stage Linux Colab sidecar
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force sidecars/x86_64-linux | Out-Null
+          Copy-Item artifact/colab sidecars/x86_64-linux/colab
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          version: latest
+
+      - name: Build Windows package
+        shell: pwsh
+        run: .\scripts\package-windows.ps1
+
+      - name: Upload Windows release files
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-release
+          path: dist/releases/*
+
+  publish:
+    name: Publish release
+    needs: [linux, macos, windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Download Linux release files
+        uses: actions/download-artifact@v4
+        with:
+          name: linux-release
+          path: dist/releases
+
+      - name: Download macOS Apple Silicon release files
+        uses: actions/download-artifact@v4
+        with:
+          name: macos-release-arm64
+          path: dist/releases
+
+      - name: Download macOS Intel release files
+        uses: actions/download-artifact@v4
+        with:
+          name: macos-release-x86_64
+          path: dist/releases
+
+      - name: Download Windows release files
+        uses: actions/download-artifact@v4
+        with:
+          name: windows-release
+          path: dist/releases
 
       - name: Publish GitHub release
         env:
