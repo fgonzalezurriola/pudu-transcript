@@ -38,6 +38,7 @@ struct JobStatus {
     stage: Stage,
     running: bool,
     logs: Vec<String>,
+    error: Option<String>,
     estimate: Option<TimeEstimate>,
 }
 
@@ -47,6 +48,7 @@ impl JobStatus {
             stage: Stage::Queued,
             running: false,
             logs: vec![text(language, "ready-for-source").to_owned()],
+            error: None,
             estimate: None,
         }
     }
@@ -56,6 +58,7 @@ impl JobStatus {
         self.running = true;
         self.logs = vec![text(language, "job-accepted").to_owned()];
         self.estimate = None;
+        self.error = None;
     }
 
     fn apply(&mut self, event: JobEvent, language: Language) {
@@ -76,6 +79,7 @@ impl JobStatus {
                     }
                     Err(error) => {
                         self.stage = Stage::Failed;
+                        self.error = Some(error.clone());
                         self.logs.push(error);
                     }
                 }
@@ -265,7 +269,13 @@ fn App() -> Element {
                             }
                         }
 
-                        details { class: "advanced-card",
+                        if let Some(error) = (state.job)().error {
+                            div { class: "job-error", role: "alert",
+                                p { "{error}" }
+                            }
+                        }
+
+                        details { class: "advanced-card", open: state.stage() == Stage::Failed,
                             summary { {state.text("advanced-details")} }
                             div { class: "advanced-content",
                                 div { class: "pipeline-card",
@@ -486,4 +496,35 @@ fn pipeline_note(language: Language, stage: Stage) -> &'static str {
 
 fn format_media(language: Language, seconds: f64) -> String {
     text(language, "for-media").replace("{ $duration }", &job::format_time(seconds))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failure_remains_visible_after_cleanup_and_later_logs() {
+        let mut status = JobStatus::ready(Language::English);
+        status.begin(Language::English);
+        status.apply(JobEvent::Stage(Stage::Allocating), Language::English);
+        status.apply(JobEvent::Stage(Stage::CleaningUp), Language::English);
+        status.apply(
+            JobEvent::Finished(Err("Colab authentication required".to_owned())),
+            Language::English,
+        );
+        for _ in 0..10 {
+            status.apply(
+                JobEvent::Log("Later diagnostic".to_owned()),
+                Language::English,
+            );
+        }
+        assert_eq!(
+            status.error.as_deref(),
+            Some("Colab authentication required")
+        );
+        assert_eq!(status.stage, Stage::Failed);
+        assert!(!status.running);
+        status.begin(Language::English);
+        assert_eq!(status.error, None);
+    }
 }

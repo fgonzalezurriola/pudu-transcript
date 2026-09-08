@@ -703,3 +703,18 @@ button:disabled { cursor: default; }
     border-radius: 20px;
   }
 }
+
+.job-error {
+    padding: 14px 16px;
+    border: 1px solid #b64343;
+    border-radius: 12px;
+    background: #fff2f2;
+    color: #842525;
+    user-select: text;
+}
+
+.job-error p {
+    margin: 0;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
