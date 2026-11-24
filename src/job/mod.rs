@@ -380,8 +380,8 @@ mod tests {
             JobEvent::CleanupWarning(message) => Some(message),
             _ => None,
         });
-        let language = crate::Language::English;
-        let mut desktop = crate::JobStatus::ready(language);
+        let language = crate::i18n::Language::English;
+        let mut desktop = crate::desktop::JobStatus::ready(language);
         for event in events.iter().cloned() {
             desktop.apply(event, language);
         }
