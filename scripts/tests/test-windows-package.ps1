@@ -116,6 +116,8 @@ try {
     & (Get-Process -Id $PID).Path -NoProfile -File $Harness
     if ($LASTEXITCODE -ne 0) { throw 'Installer integration test failed' }
     Write-Host 'Windows manifest, archive integrity, installer, authentication, and repair tests passed.'
+    # The cases exit nonzero on purpose; do not let that fail the CI step.
+    $global:LASTEXITCODE = 0
 } finally {
     Remove-Item $Temporary -Recurse -Force -ErrorAction SilentlyContinue
     Remove-Item Env:PUDU_PACKAGE_TEST_ROOT, Env:PUDU_PACKAGE_TEST_SOURCE -ErrorAction SilentlyContinue

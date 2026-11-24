@@ -49,7 +49,8 @@ function Checkout-Pinned([string]$Url, [string]$Directory, [string]$Commit) {
     }
     Invoke-Native git -C $Cache fetch --depth 1 origin $Commit
     $Archive = Join-Path $BuildRoot ((Split-Path $Directory -Leaf) + "-source.tar")
-    Invoke-Native git -C $Cache archive --format=tar "--output=$Archive" $Commit
+    # Keep LF endings so uv.lock matches the hash recorded by the Linux build.
+    Invoke-Native git -C $Cache -c core.autocrlf=false -c core.eol=lf archive --format=tar "--output=$Archive" $Commit
     if (Test-Path $Directory) { Remove-Item $Directory -Recurse -Force }
     New-Item -ItemType Directory -Force $Directory | Out-Null
     Invoke-Native tar -xf $Archive -C $Directory

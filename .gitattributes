@@ -1,0 +1,5 @@
+# scripts/package-sidecars.sh records SHA-256 hashes of these build inputs and
+# scripts/package-windows.ps1 verifies them on Windows, so every checkout must
+# keep the same LF line endings.
+packaging/colab_entry.py text eol=lf
+packaging/pyinstaller-requirements.txt text eol=lf

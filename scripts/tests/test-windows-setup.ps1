@@ -32,6 +32,8 @@ exit $LASTEXITCODE
         }
     }
     Write-Host "Windows setup restart and installation-failure tests passed."
+    # The cases exit nonzero on purpose; do not let that fail the CI step.
+    $global:LASTEXITCODE = 0
 } finally {
     Remove-Item $Harness -ErrorAction SilentlyContinue
     Remove-Item Env:PUDU_SETUP_TEST_INSTALLER, Env:PUDU_SETUP_TEST_EXIT -ErrorAction SilentlyContinue
