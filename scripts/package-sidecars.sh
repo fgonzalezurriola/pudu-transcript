@@ -20,19 +20,27 @@ case "$ARCH" in
   *) echo "Unsupported Linux architecture: $ARCH" >&2; exit 1 ;;
 esac
 
-SOURCE_ROOT="$ROOT/.sidecar-src"
 BUILD_ROOT="$ROOT/.sidecar-build"
+SOURCE_ROOT="$BUILD_ROOT/sources"
+CACHE_ROOT="$ROOT/.sidecar-src/cache"
 SIDECAR_ROOT="$ROOT/sidecars/$TARGET_DIR"
 DIST_ROOT="$ROOT/dist/$PUDU_LINUX_PACKAGE"
 mkdir -p "$SOURCE_ROOT" "$BUILD_ROOT" "$SIDECAR_ROOT" "$DIST_ROOT/libexec"
 
 checkout() {
   local url="$1" directory="$2" commit="$3"
-  if [[ ! -d "$directory/.git" ]]; then
-    git clone --filter=blob:none "$url" "$directory"
+  local cache="$CACHE_ROOT/$(basename "$directory")"
+  mkdir -p "$CACHE_ROOT"
+  if [[ ! -d "$cache/.git" ]]; then
+    git clone --filter=blob:none --no-checkout "$url" "$cache"
   fi
-  git -C "$directory" fetch --depth 1 origin "$commit"
-  git -C "$directory" checkout --detach "$commit"
+  git -C "$cache" fetch --depth 1 origin "$commit"
+  # Export the pinned Git object. Existing developer checkouts and generated
+  # version-file edits cannot leak into a distribution build.
+  rm -rf "$directory"
+  mkdir -p "$directory"
+  git -C "$cache" archive "$commit" | tar -x -C "$directory"
+  printf '%s\n' "$commit" > "$directory/.pudu-source-commit"
 }
 
 checkout https://github.com/googlecolab/google-colab-cli.git \
@@ -42,10 +50,11 @@ checkout https://github.com/yt-dlp/yt-dlp.git \
 
 COLAB_BUILD="$BUILD_ROOT/colab"
 rm -rf "$COLAB_BUILD"
-uv venv "$COLAB_BUILD/venv" --python 3.12
+uv venv "$COLAB_BUILD/venv" --python "$PYTHON_BUILD_VERSION"
+SETUPTOOLS_SCM_PRETEND_VERSION="$COLAB_BUILD_VERSION" \
 UV_PROJECT_ENVIRONMENT="$COLAB_BUILD/venv" \
   uv sync --project "$SOURCE_ROOT/google-colab-cli" --frozen --no-dev
-uv pip install --python "$COLAB_BUILD/venv/bin/python" pyinstaller
+uv pip install --python "$COLAB_BUILD/venv/bin/python" --require-hashes -r "$ROOT/packaging/pyinstaller-requirements.txt"
 "$COLAB_BUILD/venv/bin/python" -m PyInstaller \
   --noconfirm --clean --onefile --name colab \
   --collect-all colab_cli \
@@ -54,13 +63,15 @@ uv pip install --python "$COLAB_BUILD/venv/bin/python" pyinstaller
   --specpath "$COLAB_BUILD" \
   "$ROOT/packaging/colab_entry.py"
 install -m 755 "$COLAB_BUILD/dist/colab" "$SIDECAR_ROOT/colab"
+"$COLAB_BUILD/venv/bin/python" "$ROOT/scripts/write-colab-manifest.py" \
+  "$SIDECAR_ROOT/colab" "$SOURCE_ROOT/google-colab-cli"
 
 YT_BUILD="$BUILD_ROOT/yt-dlp"
 rm -rf "$YT_BUILD"
-uv venv "$YT_BUILD/venv" --python 3.12
+uv venv "$YT_BUILD/venv" --python "$PYTHON_BUILD_VERSION"
 UV_PROJECT_ENVIRONMENT="$YT_BUILD/venv" \
   uv sync --project "$SOURCE_ROOT/yt-dlp" --frozen --no-dev --extra default
-uv pip install --python "$YT_BUILD/venv/bin/python" pyinstaller
+uv pip install --python "$YT_BUILD/venv/bin/python" --require-hashes -r "$ROOT/packaging/pyinstaller-requirements.txt"
 (
   cd "$SOURCE_ROOT/yt-dlp"
   "$YT_BUILD/venv/bin/python" devscripts/update-version.py \
@@ -85,7 +96,7 @@ install -m 755 "$DENO_BUILD/deno" "$SIDECAR_ROOT/deno"
 curl -fL "https://raw.githubusercontent.com/denoland/deno/v$DENO_VERSION/LICENSE.md" \
   -o "$DENO_BUILD/LICENSE.md"
 
-cargo build --manifest-path "$ROOT/Cargo.toml" --release
+cargo build --manifest-path "$ROOT/Cargo.toml" --release --locked
 install -m 755 "$ROOT/target/release/$PUDU_LINUX_BINARY" "$DIST_ROOT/$PUDU_LINUX_BINARY"
 install -m 755 "$SIDECAR_ROOT/colab" "$DIST_ROOT/libexec/colab"
 install -m 755 "$SIDECAR_ROOT/yt-dlp" "$DIST_ROOT/libexec/yt-dlp"

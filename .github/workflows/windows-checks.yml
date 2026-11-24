@@ -1,0 +1,44 @@
+name: Desktop checks
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Test desktop app
+        run: cargo test --locked
+      - name: Test Windows setup
+        shell: powershell
+        run: ./scripts/tests/test-windows-setup.ps1
+      - name: Test Windows package and installer in PowerShell 5
+        shell: powershell
+        run: ./scripts/tests/test-windows-package.ps1
+      - name: Test Windows package and installer in PowerShell 7
+        shell: pwsh
+        run: ./scripts/tests/test-windows-package.ps1
+
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install desktop dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes libwebkit2gtk-4.1-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
+      - name: Test lifecycle and file publication
+        run: cargo test --locked
+      - name: Test distribution and installer
+        run: |
+          bash scripts/tests/test-installer.sh
+          bash scripts/tests/test-distribution-manifest.sh

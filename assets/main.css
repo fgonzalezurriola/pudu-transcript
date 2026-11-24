@@ -366,6 +366,41 @@ button:disabled { cursor: default; }
   color: var(--text-secondary);
 }
 
+/* ── Language picker ── */
+.language-picker select {
+  max-width: 55%;
+  padding: 8px 34px 8px 16px;
+  border: none;
+  border-radius: var(--radius-pill);
+  outline: none;
+  background: var(--bg-elevated)
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M3 4.5 6 7.5 9 4.5' fill='none' stroke='%23888' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E")
+    no-repeat right 14px center / 12px;
+  box-shadow: 0 0 0 1px var(--border-hover);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 0.9rem;
+  font-weight: 500;
+  appearance: none;
+  cursor: pointer;
+  transition: box-shadow var(--transition);
+}
+
+.language-picker select:hover:not(:disabled),
+.language-picker select:focus-visible {
+  box-shadow: 0 0 0 1px var(--text-secondary);
+}
+
+.language-picker select:disabled {
+  color: var(--text-muted);
+  cursor: default;
+}
+
+.language-picker option {
+  background: var(--bg-card);
+  color: var(--text-primary);
+}
+
 /* ── Start button ── */
 .start-button {
   width: 100%;
@@ -717,4 +752,28 @@ button:disabled { cursor: default; }
     margin: 0;
     white-space: pre-wrap;
     overflow-wrap: anywhere;
+}
+
+.open-transcript {
+  margin-top: 12px;
+}
+
+.setup-button {
+  width: 100%;
+  margin-top: 12px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg-card);
+  color: var(--text-primary);
+  cursor: pointer;
+}
+.setup-button:disabled { opacity: 0.5; cursor: default; }
+
+.transcript-path {
+  overflow-wrap: anywhere;
+  user-select: text;
+  font-size: 0.85rem;
+  color: var(--text-primary);
+  margin: 14px 0 4px;
 }

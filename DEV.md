@@ -25,7 +25,7 @@ running virtual machine.
 scripts/package-sidecars.sh
 ```
 
-This checks out the pinned sidecar revisions from `sidecars.lock`, builds the
+This exports clean copies of the pinned sidecar revisions from `sidecars.lock`, builds the
 Colab CLI and yt-dlp executables, downloads the pinned Deno runtime, and stages
 the portable distribution under `dist/pudu-transcript-x86_64-linux`.
 
@@ -53,14 +53,43 @@ submit the DMG to Apple's notarization service and staple the result.
 ## Build the Windows package
 
 The Windows app runs natively, while the Colab CLI runs inside an Ubuntu WSL
-distribution. Build this on Windows after creating the Linux Colab sidecar:
+distribution. Build this on Windows after creating the Linux Colab sidecar and
+its adjacent `colab.build.json` with `scripts/package-sidecars.sh`:
 
 ```powershell
 .\scripts\package-windows.ps1
 ```
 
 The generated ZIP contains `install-windows.ps1`, native `yt-dlp.exe` and Deno,
-plus the Linux `colab` sidecar that the installer copies into WSL.
+plus the Linux `colab` sidecar that the installer copies into WSL. Windows uses
+an official yt-dlp executable and Deno archive, both checked against hashes in
+`sidecars.lock`. Colab's manifest must match the pinned source, interpreter,
+PyInstaller version, entry point, dependency lock, and freezer requirements.
+`packaging/pyinstaller-requirements.txt` pins the freezer and its dependencies
+with hashes for Linux, macOS, and Windows.
+
+Each Windows ZIP contains `build-info.json` with component identities and file
+hashes. The builder verifies both the staged directory and the extracted ZIP;
+the installer verifies those hashes before copying anything into the app or WSL.
+These checks detect mismatched inputs and corruption. They do not promise
+byte-identical builds across different OS images or Rust toolchains.
+
+To package a cross-compiled Windows executable on Linux with PowerShell:
+
+```bash
+cargo xwin build --release --locked --target x86_64-pc-windows-msvc
+pwsh -NoProfile -File scripts/package-windows.ps1 -ApplicationBinaryPath target/x86_64-pc-windows-msvc/release/pudu-transcript.exe
+```
+
+Run the packaging tests without installing WSL or authenticating:
+
+```powershell
+./scripts/tests/test-windows-setup.ps1
+./scripts/tests/test-windows-package.ps1
+```
+
+The package tests mock WSL and Windows shortcut APIs. A complete transcription
+on a real Windows machine remains a separate validation.
 
 ## Build the Linux release archive
 
@@ -118,7 +147,26 @@ The app disables playlists and live streams, caps known-duration media at six
 hours, passes URLs without a shell, and removes downloaded media after use.
 
 Each job allocates a disposable named T4 runtime, uploads the media to `/content`,
-runs a Spanish Whisper transcription, downloads the `.txt` output, and releases
+runs a Whisper transcription in the chosen language, downloads the `.txt` output, and releases
 the runtime. Temporary media is removed after successful and failed jobs.
 
 Only download content you are authorized to access.
+
+## Cancellation and output safety
+
+Each external job process has a deadline and a cancellation token. Cancelling
+or closing the main window stops ongoing work, then attempts runtime cleanup
+with a separate 90-second budget. Allocation can run for up to 11 minutes
+before cancellation takes effect so the CLI can save the named session.
+The Colab CLI gets 150 seconds per request and one retry after a 10-second
+backoff. The request and backoff budget is 610 seconds, plus 50 seconds
+for the process to finish.
+Closing hides the window during cleanup; a cleanup failure brings it back with
+the runtime name and manual-release instructions. An OS kill or power loss
+cannot run this cleanup.
+
+Transcription gets three times the model's estimated processing time plus ten
+minutes, with an eight-hour fallback when duration is unavailable. Downloads
+land in a temporary file next to the destination, then publish exclusively.
+A destination created during processing receives a new numeric suffix rather
+than being overwritten. URL titles keep dots in the original filename.

@@ -1,42 +1,77 @@
+use super::{Cancellation, process};
 use std::env;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
+use std::time::Duration;
 
 pub(super) fn command(name: &str, environment_override: &str) -> Result<Command, String> {
-    let path = resolve(name, environment_override)
-        .ok_or_else(|| format!("Could not find `{name}` or its bundled sidecar"))?;
+    command_with_env(name, environment_override, &[])
+}
 
+pub(super) fn command_with_env(
+    name: &str,
+    environment_override: &str,
+    environment: &[(&str, String)],
+) -> Result<Command, String> {
     #[cfg(windows)]
     if name == "colab" {
         let mut command = Command::new("wsl.exe");
-        command.args([
-            "--distribution",
-            &wsl_distribution(),
-            "--exec",
-            "/usr/local/lib/pudu-transcript/colab",
-        ]);
+        let executable = match env::var_os(environment_override) {
+            Some(path) => path_for_colab(Path::new(&path))?,
+            None => "/usr/local/lib/pudu-transcript/colab".to_owned(),
+        };
+        command.args(wsl_arguments(&wsl_distribution(), &executable, environment));
         return Ok(command);
     }
 
-    Ok(Command::new(path))
+    let path = resolve(name, environment_override)
+        .ok_or_else(|| format!("Could not find `{name}` or its bundled sidecar"))?;
+    let mut command = Command::new(path);
+    command.envs(environment.iter().map(|(key, value)| (*key, value)));
+    Ok(command)
+}
+
+#[cfg(any(windows, test))]
+fn wsl_arguments(
+    distribution: &str,
+    executable: &str,
+    environment: &[(&str, String)],
+) -> Vec<String> {
+    let mut args = vec![
+        "--distribution".to_owned(),
+        distribution.to_owned(),
+        "--exec".to_owned(),
+    ];
+    if !environment.is_empty() {
+        args.push("env".to_owned());
+        args.extend(
+            environment
+                .iter()
+                .map(|(key, value)| format!("{key}={value}")),
+        );
+    }
+    args.push(executable.to_owned());
+    args
 }
 
 pub(super) fn is_available(name: &str, environment_override: &str, version_arg: &str) -> bool {
     let Ok(mut command) = command(name, environment_override) else {
         return false;
     };
-    command
-        .arg(version_arg)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|status| status.success())
+    command.arg(version_arg);
+    process::run(
+        &mut command,
+        None,
+        &Cancellation::default(),
+        Duration::from_secs(15),
+    )
+    .is_ok_and(|output| output.status.success())
 }
 
 #[cfg(windows)]
 pub(super) fn path_for_colab(path: &Path) -> Result<String, String> {
-    let output = Command::new("wsl.exe")
+    let mut command = Command::new("wsl.exe");
+    command
         .args([
             "--distribution",
             &wsl_distribution(),
@@ -45,9 +80,14 @@ pub(super) fn path_for_colab(path: &Path) -> Result<String, String> {
             "-a",
             "-u",
         ])
-        .arg(path)
-        .output()
-        .map_err(|error| format!("Could not convert Windows path for WSL: {error}"))?;
+        .arg(path);
+    let output = process::run(
+        &mut command,
+        None,
+        &Cancellation::default(),
+        Duration::from_secs(15),
+    )
+    .map_err(|error| format!("Could not convert Windows path for WSL: {error}"))?;
     if !output.status.success() {
         return Err(format!(
             "Could not convert Windows path for WSL: {}",
@@ -126,4 +166,37 @@ fn is_file(path: &Path) -> bool {
 #[cfg(windows)]
 fn wsl_distribution() -> String {
     env::var("PUDU_TRANSCRIPT_WSL_DISTRO").unwrap_or_else(|_| "Ubuntu".to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wsl_forwards_environment_inside_the_linux_command() {
+        let executable = "/mnt/c/Program Files/colab";
+        assert_eq!(
+            wsl_arguments(
+                "Ubuntu Test",
+                executable,
+                &[
+                    ("TIMEOUT", "150".to_owned()),
+                    ("OPTION", "two words".to_owned())
+                ]
+            ),
+            [
+                "--distribution",
+                "Ubuntu Test",
+                "--exec",
+                "env",
+                "TIMEOUT=150",
+                "OPTION=two words",
+                executable
+            ],
+        );
+        assert_eq!(
+            wsl_arguments("Ubuntu Test", executable, &[]),
+            ["--distribution", "Ubuntu Test", "--exec", executable],
+        );
+    }
 }

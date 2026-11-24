@@ -2,9 +2,9 @@
 
 ## Purpose
 
-Pudu Transcript is a desktop application for turning one audio or video source into one Spanish plain-text transcript by running OpenAI Whisper on a disposable Google Colab GPU runtime.
+Pudu Transcript is a desktop application for turning one audio or video source into one plain-text transcript in its spoken language by running OpenAI Whisper on a disposable Google Colab GPU runtime.
 
-The application provides a one-click, headless Colab workflow. The user chooses a source and transcription quality; Pudu Transcript handles source preparation, runtime allocation, upload, transcription, transcript download, and cleanup.
+The application provides a one-click, headless Colab workflow. The user chooses a source, transcription language, and transcription quality; Pudu Transcript handles source preparation, runtime allocation, upload, transcription, transcript download, and cleanup.
 
 The Rust application is the current source of truth for product behavior. `transcripciones_mi.py` is the historical Colab notebook workflow from which the desktop prototype evolved; it is reference material, not the active execution path.
 
@@ -13,6 +13,12 @@ The Rust application is the current source of truth for product behavior. `trans
 ### Pudu Transcript
 
 The desktop application and user-facing product. Pudu Transcript is implemented with Dioxus and keeps all UI state in memory.
+
+### Command-line interface
+
+The same `pudu-transcript` binary run with a command (`transcribe`, `doctor`, `models`) instead of opening a window. It runs one transcription job per invocation with the same job runner as the desktop app, reports job events as progress text or newline-delimited JSON, and exits with a status code. It is meant for scripts and AI agents; `pudu-transcript --skill` prints the agent skill in `skills/pudu-transcript/SKILL.md`.
+
+A signal (SIGINT or SIGTERM) is a cancellation request. A second signal exits immediately and skips runtime cleanup.
 
 ### Transcription job
 
@@ -43,7 +49,9 @@ The media downloaded for a URL source into a unique directory under the operatin
 
 A named Google Colab runtime requested with a T4 GPU for one transcription job. Media is uploaded directly to `/content`; Google Drive is not mounted or used.
 
-The runtime must be stopped after the pipeline finishes or fails. A cleanup failure is reported as a warning because the runtime may still require manual release.
+The Colab sidecar retries a timed-out allocation POST or a POST that returns HTTP 502, 503, or 504 once. It checks the same notebook for a late assignment before retrying. Allocation has an 11-minute process deadline and finishes before cancellation is honored.
+
+Pudu Transcript makes one named stop attempt after allocation starts, including after a failure or cancellation. If allocation times out or ends with a gateway failure and the named session is missing, the job warns that release could not be confirmed and tells the user how to inspect active sessions. A cleanup failure is also reported as a warning because the runtime may still require manual release.
 
 ### Whisper model
 
@@ -54,9 +62,15 @@ The supported transcription quality choice. The current closed set is:
 
 The estimate is advisory. It is calculated after upload when ffprobe can determine media duration.
 
+### Transcription language
+
+The language Whisper is told the media is spoken in: one of Whisper's 100 language codes, or `auto`. It defaults to Spanish (`es`), and the desktop app and the command-line interface always let the user choose it.
+
+Whisper transcribes; it does not translate. A fixed language that differs from the speech yields a garbled transcript that drifts between languages. `auto` makes Whisper detect the language from the first 30 seconds and apply it to the whole file, so a recording that mixes languages needs its dominant language or one job per language. Each job logs the language Whisper used.
+
 ### Transcript
 
-A UTF-8 `.txt` file containing the trimmed Spanish transcription followed by a newline.
+A UTF-8 `.txt` file containing the trimmed transcription followed by a newline.
 
 Transcript placement follows the source:
 
@@ -77,9 +91,11 @@ The user-visible lifecycle position of a transcription job:
 6. `Transcribing`
 7. `Downloading`
 8. `CleaningUp`
-9. `Complete` or `Failed`
+9. `Complete`, `Failed`, or `Cancelled`
 
 Stages drive progress presentation. They are not persisted and do not provide resumability.
+
+A cancelled transcription job is one stopped at the user's request, including a request to close the application. It reaches `Cancelled` after cleanup has been attempted; a transcript already saved successfully remains `Complete`.
 
 ### Job event
 
@@ -125,7 +141,7 @@ The shell-readable contract in `packaging/distribution-manifest.sh` that defines
 4. Upload the prepared input to `/content/pudu-transcript_input.<extension>`.
 5. Probe media duration when possible and emit an estimate.
 6. Install `openai-whisper` in the disposable runtime.
-7. Execute a generated Python script that requires CUDA and transcribes in Spanish with FP16 enabled.
+7. Execute a generated Python script that requires CUDA and transcribes in the transcription language with FP16 enabled, then reports the language Whisper used.
 8. Write the remote transcript to `/content/pudu-transcript_transcript.txt`.
 9. Download the transcript to its collision-safe local destination.
 10. Stop the Colab runtime.
@@ -151,7 +167,7 @@ URL ingestion deliberately applies these restrictions:
 - Media is uploaded to a temporary Google Colab session for processing.
 - The UI warns users not to submit sensitive, confidential, or personal media.
 - Colab authentication is a one-time external CLI operation performed with `colab whoami`.
-- A running job disables source and model changes.
+- A running job disables source, language, and model changes.
 - Only the latest eight activity log entries are shown in the compact log view.
 - Missing required tools prevent a job from starting and surface setup guidance.
 
@@ -164,7 +180,7 @@ The following are intentionally outside the current domain:
 - Multiple concurrent jobs
 - Batch transcription
 - Multiple output formats or subtitle generation
-- Transcription-language selection; transcription is fixed to Spanish
+- Translating a transcript into another language
 - Editing or post-processing transcript content
 - Google Drive integration
 - Notebook-driven execution
@@ -173,10 +189,13 @@ The following are intentionally outside the current domain:
 
 ## Code map
 
-- `src/main.rs` — desktop presentation, source/model selection, in-memory job status, and event reduction.
+- `src/main.rs` — entry point; dispatches to the command-line interface or the desktop app. Also desktop presentation, source/model selection, in-memory job status, and event reduction.
+- `src/cli.rs` — command-line interface: argument parsing, help text, progress and JSON event output, signal cancellation, and exit codes.
+- `skills/pudu-transcript/SKILL.md` — agent skill printed by `pudu-transcript --skill`.
 - `src/job/mod.rs` — the transcription-job interface and complete lifecycle orchestration.
 - `src/job/runtime.rs` — internal Colab runtime adapter, command execution, and generated remote scripts.
 - `src/job/source.rs` — internal local and URL source adapter, output naming, and temporary-download ownership.
+- `src/job/language.rs` — the transcription language and Whisper's language codes.
 - `src/job/tools.rs` — internal cross-platform sidecar discovery and availability checks.
 - `assets/main.css` — the single centered workflow's visual design and responsive behavior.
 - `transcripciones_mi.py` — historical Drive-based notebook workflow.

@@ -53,6 +53,9 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-cargo-
 
+      - name: Test job lifecycle and output safety
+        run: cargo test --locked
+
       - name: Build Linux archive with sidecars
         run: bash scripts/release-linux.sh
 
@@ -70,7 +73,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: linux-colab-sidecar
-          path: sidecars/x86_64-linux/colab
+          path: |
+            sidecars/x86_64-linux/colab
+            sidecars/x86_64-linux/colab.build.json
 
   macos:
     name: Build macOS release (${{ matrix.arch }})
@@ -124,6 +129,7 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force sidecars/x86_64-linux | Out-Null
           Copy-Item artifact/colab sidecars/x86_64-linux/colab
+          Copy-Item artifact/colab.build.json sidecars/x86_64-linux/colab.build.json
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -134,6 +140,14 @@ jobs:
         uses: astral-sh/setup-uv@v6
         with:
           version: latest
+
+      - name: Test Windows app and package validation
+        shell: pwsh
+        run: |
+          cargo test --locked
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ./scripts/tests/test-windows-setup.ps1
+          ./scripts/tests/test-windows-package.ps1
 
       - name: Build Windows package
         shell: pwsh

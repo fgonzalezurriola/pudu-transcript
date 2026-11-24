@@ -1,14 +1,14 @@
 use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
+use std::time::Duration;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use super::tools;
+use super::{Cancellation, process, tools};
 use super::{JobEvent, SourceAdapter, Stage};
 
-const YT_DLP_ENV: &str = "PUDU_TRANSCRIPT_YT_DLP_PATH";
-const DENO_ENV: &str = "PUDU_TRANSCRIPT_DENO_PATH";
+pub(super) const YT_DLP_ENV: &str = "PUDU_TRANSCRIPT_YT_DLP_PATH";
+pub(super) const DENO_ENV: &str = "PUDU_TRANSCRIPT_DENO_PATH";
 
 #[derive(Clone, Debug)]
 pub enum JobSource {
@@ -55,9 +55,10 @@ impl SourceAdapter for SystemSource {
     fn prepare(
         &self,
         source: &JobSource,
+        cancellation: &Cancellation,
         emit: &mut dyn FnMut(JobEvent),
     ) -> Result<PreparedInput, String> {
-        prepare(source, |event| match event {
+        prepare(source, cancellation, |event| match event {
             PreparationEvent::Downloading => emit(JobEvent::Stage(Stage::DownloadingSource)),
             PreparationEvent::Log(line) => emit(JobEvent::Log(line)),
         })
@@ -116,11 +117,13 @@ pub(super) fn deno_is_available() -> bool {
 
 fn prepare(
     source: &JobSource,
+    cancellation: &Cancellation,
     mut emit: impl FnMut(PreparationEvent),
 ) -> Result<PreparedInput, String> {
+    cancellation.check()?;
     match source {
         JobSource::Local(input) => prepare_local(input),
-        JobSource::Url(url) => download_source(url, &mut emit),
+        JobSource::Url(url) => download_source(url, cancellation, &mut emit),
     }
 }
 
@@ -132,7 +135,7 @@ fn prepare_local(input: &Path) -> Result<PreparedInput, String> {
         ));
     }
     Ok(PreparedInput {
-        output: unique_output_path(default_output(input)),
+        output: default_output(input),
         input: input.to_path_buf(),
         temporary_directory: None,
     })
@@ -140,6 +143,7 @@ fn prepare_local(input: &Path) -> Result<PreparedInput, String> {
 
 fn download_source(
     url: &str,
+    cancellation: &Cancellation,
     emit: &mut impl FnMut(PreparationEvent),
 ) -> Result<PreparedInput, String> {
     if !(url.starts_with("https://") || url.starts_with("http://")) {
@@ -173,13 +177,12 @@ fn download_source(
             .arg("--js-runtimes")
             .arg(format!("deno:{}", deno.display()));
     }
-    let output = command
+    command
         .args(["--format", "bestaudio/best", "--output"])
         .arg(&template)
-        .args(["--print", "after_move:filepath", "--", url])
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|error| format!("Could not start yt-dlp: {error}"))?;
+        .args(["--print", "after_move:filepath", "--", url]);
+    let output = process::run(&mut command, None, cancellation, Duration::from_hours(2))
+        .map_err(|error| format!("yt-dlp: {error}"))?;
 
     if !output.status.success() {
         return Err(command_failure("yt-dlp", &output));
@@ -227,13 +230,15 @@ fn output_for_download(input: &Path) -> Result<PathBuf, String> {
         )?;
     fs::create_dir_all(&directory)
         .map_err(|error| format!("Could not create {}: {error}", directory.display()))?;
+    Ok(directory.join(download_name(input)))
+}
+
+fn download_name(input: &Path) -> String {
     let stem = input
         .file_stem()
         .unwrap_or_else(|| OsStr::new("transcript"))
         .to_string_lossy();
-    Ok(unique_output_path(
-        directory.join(stem.as_ref()).with_extension("txt"),
-    ))
+    format!("{stem}.txt")
 }
 
 fn default_output(input: &Path) -> PathBuf {
@@ -242,27 +247,65 @@ fn default_output(input: &Path) -> PathBuf {
     path
 }
 
-fn unique_output_path(path: PathBuf) -> PathBuf {
-    if !path.exists() {
-        return path;
-    }
-
-    let directory = path.parent().unwrap_or_else(|| Path::new(""));
-    let stem = path
+/// Publish only after the download has completed, without overwriting a file
+/// created during transcription. The staging file lives on the same volume.
+pub(super) fn publish(
+    mut staged: tempfile::NamedTempFile,
+    requested: &Path,
+) -> Result<PathBuf, String> {
+    let directory = requested.parent().unwrap_or_else(|| Path::new("."));
+    let stem = requested
         .file_stem()
         .unwrap_or_else(|| OsStr::new("transcript"))
         .to_string_lossy();
-    let extension = path
-        .extension()
-        .unwrap_or_else(|| OsStr::new("txt"))
-        .to_string_lossy();
-
-    for index in 2.. {
-        let candidate = directory.join(format!("{stem}-{index}.{extension}"));
-        if !candidate.exists() {
-            return candidate;
+    for index in 1.. {
+        let candidate = if index == 1 {
+            requested.to_path_buf()
+        } else {
+            directory.join(format!("{stem}-{index}.txt"))
+        };
+        match staged.persist_noclobber(&candidate) {
+            Ok(_) => return Ok(candidate),
+            Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => {
+                staged = error.file;
+            }
+            Err(error) => {
+                return Err(format!(
+                    "Could not save {}: {}",
+                    candidate.display(),
+                    error.error
+                ));
+            }
         }
     }
+    unreachable!("the filename suffix range was exhausted")
+}
 
-    unreachable!("the collision-safe filename index range was exhausted")
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write as _;
+
+    #[test]
+    fn publication_preserves_a_file_created_while_transcribing() {
+        let directory = tempfile::tempdir().unwrap();
+        let requested = directory.path().join("charla.v2-123.txt");
+        let mut staged = tempfile::NamedTempFile::new_in(directory.path()).unwrap();
+        staged.write_all(b"new transcript").unwrap();
+        fs::write(&requested, "created during transcription").unwrap();
+        let output = publish(staged, &requested).unwrap();
+        assert_eq!(output.file_name().unwrap(), "charla.v2-123-2.txt");
+        assert_eq!(
+            fs::read_to_string(requested).unwrap(),
+            "created during transcription"
+        );
+        assert_eq!(fs::read_to_string(output).unwrap(), "new transcript");
+    }
+
+    #[test]
+    fn output_names_preserve_dots_in_the_title() {
+        let input = Path::new("charla.v2-123.mp3");
+        assert_eq!(default_output(input), PathBuf::from("charla.v2-123.txt"));
+        assert_eq!(download_name(input), "charla.v2-123.txt");
+    }
 }

@@ -1,16 +1,71 @@
 use std::fmt::Write as _;
-use std::io::Write as _;
-use std::process::Stdio;
+use std::path::PathBuf;
+use std::time::Duration;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use super::source::PreparedInput;
-use super::tools;
-use super::{JobEvent, Stage, TranscriberAdapter, WhisperModel};
+use super::source::{self, PreparedInput};
+use super::{Cancellation, process, tools};
+use super::{JobEvent, Stage, TranscriberAdapter, TranscriptionLanguage, WhisperModel};
 
-const COLAB_ENV: &str = "PUDU_TRANSCRIPT_COLAB_PATH";
+pub(super) const COLAB_ENV: &str = "PUDU_TRANSCRIPT_COLAB_PATH";
+const REMOTE_OUTPUT: &str = "/content/pudu-transcript_transcript.txt";
+const LANGUAGE_MARKER: &str = "PUDU_TRANSCRIPT_LANGUAGE=";
+
+const ALLOCATION_REQUEST_TIMEOUT: u64 = 150;
+const ALLOCATION_RETRIES: u32 = 1;
+const ALLOCATION_BACKOFF: u64 = 10;
+const ALLOCATION_HEADROOM: u64 = 50;
+const ALLOCATION_TIMEOUT_MESSAGE: &str = "Timed out waiting for Colab to confirm a T4 runtime. Check active Colab sessions before trying again.";
+const ALLOCATION_GATEWAY_MESSAGE: &str = "Colab's allocation service is temporarily unavailable. Check active Colab sessions before trying again.";
+
+fn allocation_deadline() -> Duration {
+    // One initial GET, one POST, and a recovery GET and POST for each retry.
+    let requests = 2 + 2 * u64::from(ALLOCATION_RETRIES);
+    let backoff = ALLOCATION_BACKOFF * (2_u64.pow(ALLOCATION_RETRIES) - 1);
+    Duration::from_secs(requests * ALLOCATION_REQUEST_TIMEOUT + backoff + ALLOCATION_HEADROOM)
+}
 
 pub(super) fn is_available() -> bool {
     tools::is_available("colab", COLAB_ENV, "version")
+}
+
+/// `colab whoami` prints the cached identity. Without credentials it starts
+/// the copy-paste OAuth flow, which fails on the closed stdin instead of
+/// waiting for a code, so this never needs a person.
+pub(super) fn check_authentication() -> Result<(), String> {
+    colab(
+        &["whoami"],
+        None,
+        &Cancellation::default(),
+        Duration::from_mins(1),
+    )
+    .map(drop)
+}
+
+/// The shell command a person runs once to authenticate the Colab CLI.
+pub(super) fn authentication_command() -> Option<String> {
+    colab_shell_command("whoami")
+}
+
+fn colab_shell_command(operation: &str) -> Option<String> {
+    let mut command = tools::command("colab", COLAB_ENV).ok()?;
+    command.arg(operation);
+    let words = std::iter::once(command.get_program())
+        .chain(command.get_args())
+        .map(|word| {
+            let word = word.to_string_lossy();
+            if word
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || "/._-:".contains(ch))
+            {
+                word.into_owned()
+            } else if cfg!(windows) {
+                format!("'{}'", word.replace('\'', "''"))
+            } else {
+                format!("'{}'", word.replace('\'', "'\\''"))
+            }
+        });
+    Some(words.collect::<Vec<_>>().join(" "))
 }
 
 pub(super) struct ColabTranscriber;
@@ -20,29 +75,49 @@ impl TranscriberAdapter for ColabTranscriber {
         &self,
         prepared: &PreparedInput,
         model: WhisperModel,
+        language: TranscriptionLanguage,
+        cancellation: &Cancellation,
         emit: &mut dyn FnMut(JobEvent),
-    ) -> Result<(), String> {
+    ) -> Result<PathBuf, String> {
+        cancellation.check()?;
         let session = session_name();
-        let extension = prepared
-            .input
-            .extension()
-            .and_then(|extension| extension.to_str())
-            .unwrap_or("media");
-        let remote_input = format!("/content/pudu-transcript_input.{extension}");
-        let remote_output = "/content/pudu-transcript_transcript.txt";
-        let result = run_pipeline(
-            prepared,
-            model,
-            &session,
-            &remote_input,
-            remote_output,
-            emit,
-        );
+        emit(JobEvent::Stage(Stage::Allocating));
+        let (result, allocation_uncertain) = match allocate(&session) {
+            Ok(output) => {
+                emit(JobEvent::Log(short_output("T4 runtime ready", &output)));
+                let result = cancellation.check().and_then(|()| {
+                    run_pipeline(prepared, model, language, &session, cancellation, emit)
+                });
+                (result, false)
+            }
+            Err(failure) => (Err(failure.message), failure.uncertain),
+        };
 
         emit(JobEvent::Stage(Stage::CleaningUp));
-        match colab(&["stop", "-s", &session], None) {
-            Ok(output) => emit(JobEvent::Log(short_output("Runtime released", &output))),
-            Err(error) => emit(JobEvent::Log(format!(
+        match colab_output(
+            &["stop", "-s", &session],
+            None,
+            &Cancellation::default(),
+            Duration::from_secs(90),
+        ) {
+            Ok(output) if reports_missing_session(&output, &session) => {
+                if allocation_uncertain {
+                    let inspection = colab_shell_command("sessions").map_or_else(
+                        || "Inspect active runtimes in Colab's session manager.".to_owned(),
+                        |command| format!(
+                            "Run `{command}` to inspect active sessions. Use Colab's session manager to check for an unnamed runtime."
+                        ),
+                    );
+                    emit(JobEvent::CleanupWarning(format!(
+                        "Colab never confirmed the runtime, so its release could not be confirmed. {inspection}"
+                    )));
+                }
+            }
+            Ok(output) => emit(JobEvent::Log(short_output(
+                "Runtime released",
+                &successful_output(&output),
+            ))),
+            Err(error) => emit(JobEvent::CleanupWarning(format!(
                 "Cleanup warning: {error}. Run `colab stop -s {session}` if the session still exists."
             ))),
         }
@@ -50,24 +125,172 @@ impl TranscriberAdapter for ColabTranscriber {
     }
 }
 
+struct AllocationFailure {
+    message: String,
+    uncertain: bool,
+}
+
+fn allocate(session: &str) -> Result<String, AllocationFailure> {
+    let environment = [
+        (
+            "COLAB_CLI_REQUEST_TIMEOUT",
+            ALLOCATION_REQUEST_TIMEOUT.to_string(),
+        ),
+        ("COLAB_CLI_ASSIGN_RETRIES", ALLOCATION_RETRIES.to_string()),
+        ("COLAB_CLI_RETRY_BACKOFF", ALLOCATION_BACKOFF.to_string()),
+    ];
+    let definite_failure = |message| AllocationFailure {
+        message,
+        uncertain: false,
+    };
+    let mut command =
+        tools::command_with_env("colab", COLAB_ENV, &environment).map_err(definite_failure)?;
+    command.args(["new", "-s", session, "--gpu", "T4"]);
+    let deadline = allocation_deadline();
+    #[cfg(test)]
+    let deadline = if std::env::var("PUDU_TEST_PIPELINE_MODE").as_deref() == Ok("alloc-deadline") {
+        Duration::from_millis(200)
+    } else {
+        deadline
+    };
+
+    // Let allocation persist the named session before honoring cancellation.
+    let output =
+        process::run(&mut command, None, &Cancellation::default(), deadline).map_err(|error| {
+            if error.starts_with("Process timed out after ") {
+                allocation_timeout()
+            } else {
+                definite_failure(format!("colab new: {error}"))
+            }
+        })?;
+    if output.status.success() {
+        return Ok(successful_output(&output));
+    }
+
+    Err(classify_allocation_failure(&output))
+}
+
+fn allocation_timeout() -> AllocationFailure {
+    AllocationFailure {
+        message: ALLOCATION_TIMEOUT_MESSAGE.to_owned(),
+        uncertain: true,
+    }
+}
+
+fn classify_allocation_failure(output: &std::process::Output) -> AllocationFailure {
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let diagnostics = [terminal_diagnostic(&stderr), terminal_diagnostic(&stdout)];
+    let lines = || {
+        diagnostics
+            .iter()
+            .flat_map(|text| text.lines().rev().map(str::trim))
+            .filter(|line| is_exception_detail(line))
+    };
+    let refusal_or_auth = lines().find(|line| {
+        let lower = line.to_ascii_lowercase();
+        [
+            "backend rejected accelerator",
+            "allocation refused",
+            "too many assignments",
+            "usage limit",
+            "usage or capacity",
+            "authentication",
+            "not authenticated",
+            "unauthorized",
+            "credentials",
+            "refresherror",
+        ]
+        .iter()
+        .any(|marker| lower.contains(marker))
+    });
+    let message = if let Some(message) = refusal_or_auth {
+        message.to_owned()
+    } else if lines().any(|line| {
+        let lower = line.to_ascii_lowercase();
+        lower.contains("readtimeout") || lower.contains("read timed out")
+    }) {
+        return allocation_timeout();
+    } else if lines().any(|line| {
+        let lower = line.to_ascii_lowercase();
+        ["bad gateway", "service unavailable", "gateway timeout"]
+            .iter()
+            .any(|reason| lower.contains(reason))
+            || lower
+                .split(|ch: char| !ch.is_ascii_alphanumeric())
+                .any(|word| matches!(word, "502" | "503" | "504"))
+    }) {
+        return AllocationFailure {
+            message: ALLOCATION_GATEWAY_MESSAGE.to_owned(),
+            uncertain: true,
+        };
+    } else {
+        lines().find(|line| is_exception_detail(line)).map_or_else(
+            || format!("Colab allocation failed ({}).", output.status),
+            str::to_owned,
+        )
+    };
+    AllocationFailure {
+        message,
+        uncertain: false,
+    }
+}
+
+fn terminal_diagnostic(text: &str) -> &str {
+    // Rich prints the final exception after the last box. Ignore source lines
+    // inside the box, which can mention timeouts even for other failures.
+    if let Some((_, terminal)) = text.rsplit_once('╯') {
+        return terminal.trim();
+    }
+    if text.contains("Traceback (most recent call last)") {
+        return text
+            .lines()
+            .rev()
+            .map(str::trim)
+            .find(|line| is_exception_detail(line))
+            .unwrap_or_default();
+    }
+    text.trim()
+}
+
+fn is_exception_detail(line: &str) -> bool {
+    !line.is_empty() && !line.starts_with("[PYI-")
+}
+
+fn reports_missing_session(output: &std::process::Output, session: &str) -> bool {
+    [&output.stdout, &output.stderr].into_iter().any(|stream| {
+        String::from_utf8_lossy(stream).lines().any(|line| {
+            line.contains("Session ") && line.contains(session) && line.contains("not found")
+        })
+    })
+}
+
 fn run_pipeline(
     request: &PreparedInput,
     model: WhisperModel,
+    language: TranscriptionLanguage,
     session: &str,
-    remote_input: &str,
-    remote_output: &str,
+    cancellation: &Cancellation,
     emit: &mut dyn FnMut(JobEvent),
-) -> Result<(), String> {
-    emit(JobEvent::Stage(Stage::Allocating));
-    let output = colab(&["new", "-s", session, "--gpu", "T4"], None)?;
-    emit(JobEvent::Log(short_output("T4 runtime ready", &output)));
-
+) -> Result<PathBuf, String> {
+    let extension = request
+        .input
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .unwrap_or("media");
+    let remote_input = &format!("/content/pudu-transcript_input.{extension}");
     emit(JobEvent::Stage(Stage::Uploading));
     let input = tools::path_for_colab(&request.input)?;
-    let output = colab(&["upload", "-s", session, &input, remote_input], None)?;
+    let output = colab(
+        &["upload", "-s", session, &input, remote_input],
+        None,
+        cancellation,
+        Duration::from_hours(1),
+    )?;
     emit(JobEvent::Log(short_output("Media uploaded", &output)));
 
-    if let Ok(media_seconds) = probe_duration(session, remote_input) {
+    let media_seconds = probe_duration(session, remote_input, cancellation).ok();
+    if let Some(media_seconds) = media_seconds {
         let estimate = model.estimate(media_seconds);
         emit(JobEvent::Estimate(estimate));
         emit(JobEvent::Log(format!(
@@ -78,65 +301,113 @@ fn run_pipeline(
     }
 
     emit(JobEvent::Stage(Stage::Installing));
-    let output = colab(&["install", "-s", session, "openai-whisper"], None)?;
+    let output = colab(
+        &["install", "-s", session, "openai-whisper"],
+        None,
+        cancellation,
+        Duration::from_mins(20),
+    )?;
     emit(JobEvent::Log(short_output("Whisper ready", &output)));
 
     emit(JobEvent::Stage(Stage::Transcribing));
-    let script = transcription_script(remote_input, remote_output, model);
-    let output = colab(&["exec", "-s", session, "--timeout", "600"], Some(&script))?;
+    let script = transcription_script(remote_input, REMOTE_OUTPUT, model, language);
+    let timeout = transcription_timeout(model, media_seconds);
+    let timeout_argument = timeout.as_secs().to_string();
+    let output = colab(
+        &["exec", "-s", session, "--timeout", &timeout_argument],
+        Some(&script),
+        cancellation,
+        timeout + Duration::from_mins(2),
+    )?;
     emit(JobEvent::Log(short_output(
         "Transcription finished",
         &output,
     )));
+    if let Some(message) = language_report(&output, language) {
+        emit(JobEvent::Log(message));
+    }
 
     emit(JobEvent::Stage(Stage::Downloading));
-    let output_path = tools::path_for_colab(&request.output)?;
+    let directory = request
+        .output
+        .parent()
+        .unwrap_or_else(|| std::path::Path::new("."));
+    let staged = tempfile::Builder::new()
+        .prefix(".pudu-transcript-")
+        .suffix(".txt")
+        .tempfile_in(directory)
+        .map_err(|error| format!("Could not stage transcript: {error}"))?;
+    let output_path = tools::path_for_colab(staged.path())?;
     let output = colab(
-        &["download", "-s", session, remote_output, &output_path],
+        &["download", "-s", session, REMOTE_OUTPUT, &output_path],
         None,
+        cancellation,
+        Duration::from_mins(10),
     )?;
     emit(JobEvent::Log(short_output(
         "Transcript saved locally",
         &output,
     )));
-    Ok(())
+    cancellation.check()?;
+    std::fs::read_to_string(staged.path())
+        .map_err(|error| format!("Invalid transcript: {error}"))?;
+    staged
+        .as_file()
+        .sync_all()
+        .map_err(|error| format!("Could not flush transcript: {error}"))?;
+    source::publish(staged, &request.output)
 }
 
-fn colab(args: &[&str], stdin: Option<&str>) -> Result<String, String> {
+fn transcription_timeout(model: WhisperModel, media_seconds: Option<f64>) -> Duration {
+    // Three times the estimate plus ten minutes to load the model and absorb
+    // GPU contention. Unknown/invalid durations get a conservative eight hours.
+    let seconds = media_seconds
+        .filter(|seconds| seconds.is_finite() && *seconds > 0.0)
+        .map_or(8.0 * 3600.0, |seconds| {
+            model.estimate(seconds).processing_seconds * 3.0 + 600.0
+        });
+    Duration::from_secs_f64(seconds.ceil().clamp(600.0, 7.0 * 86400.0))
+}
+
+fn colab(
+    args: &[&str],
+    stdin: Option<&str>,
+    cancellation: &Cancellation,
+    timeout: Duration,
+) -> Result<String, String> {
+    colab_output(args, stdin, cancellation, timeout).map(|output| successful_output(&output))
+}
+
+fn colab_output(
+    args: &[&str],
+    stdin: Option<&str>,
+    cancellation: &Cancellation,
+    timeout: Duration,
+) -> Result<std::process::Output, String> {
     let mut command = tools::command("colab", COLAB_ENV)?;
-    let mut child = command
-        .args(args)
-        .stdin(if stdin.is_some() {
-            Stdio::piped()
-        } else {
-            Stdio::null()
-        })
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|error| format!("Could not start `colab`: {error}"))?;
-
-    if let Some(contents) = stdin {
-        child
-            .stdin
-            .take()
-            .ok_or_else(|| "Could not open the Colab command input".to_owned())?
-            .write_all(contents.as_bytes())
-            .map_err(|error| format!("Could not send the remote script: {error}"))?;
-    }
-
-    let output = child
-        .wait_with_output()
-        .map_err(|error| format!("Could not wait for `colab`: {error}"))?;
+    command.args(args);
+    let output = process::run(&mut command, stdin, cancellation, timeout).map_err(|error| {
+        format!(
+            "colab {}: {error}",
+            args.first().copied().unwrap_or_default()
+        )
+    })?;
     if output.status.success() {
-        let stdout = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
-        Ok(if stdout.is_empty() { stderr } else { stdout })
+        Ok(output)
     } else {
         Err(command_failure(
             &format!("colab {}", args.join(" ")),
             &output,
         ))
+    }
+}
+
+fn successful_output(output: &std::process::Output) -> String {
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    if stdout.trim().is_empty() {
+        String::from_utf8_lossy(&output.stderr).trim().to_owned()
+    } else {
+        stdout.trim().to_owned()
     }
 }
 
@@ -153,8 +424,31 @@ fn command_failure(name: &str, output: &std::process::Output) -> String {
     )
 }
 
-fn transcription_script(input: &str, output: &str, model: WhisperModel) -> String {
+/// The language Whisper used, as reported by the transcription script.
+fn language_report(output: &str, requested: TranscriptionLanguage) -> Option<String> {
+    let used = output
+        .lines()
+        .rev()
+        .find_map(|line| line.trim().strip_prefix(LANGUAGE_MARKER))?;
+    Some(if requested.code().is_none() {
+        format!("Detected language: {used}")
+    } else {
+        format!("Transcript language: {used}")
+    })
+}
+
+fn transcription_script(
+    input: &str,
+    output: &str,
+    model: WhisperModel,
+    language: TranscriptionLanguage,
+) -> String {
     let model = model.identifier();
+    // Whisper detects the language from the first 30 seconds when it is None.
+    let language_argument = language
+        .code()
+        .map_or_else(|| "None".to_owned(), |code| format!("{code:?}"));
+    let language_label = language.identifier();
     format!(
         r#"
 from pathlib import Path
@@ -167,15 +461,16 @@ if device != "cuda":
     raise RuntimeError("The requested Colab runtime has no GPU")
 print("GPU:", torch.cuda.get_device_name(0), flush=True)
 model = whisper.load_model({model:?}, device=device)
-print("Transcribing Spanish audio...", flush=True)
-result = model.transcribe({input:?}, language="es", fp16=True, verbose=True)
+print("Transcribing audio, language: {language_label}", flush=True)
+result = model.transcribe({input:?}, language={language_argument}, fp16=True, verbose=True)
 Path({output:?}).write_text(result["text"].strip() + "\n", encoding="utf-8")
+print("{LANGUAGE_MARKER}" + result["language"], flush=True)
 print("Transcript ready", flush=True)
 "#
     )
 }
 
-fn probe_duration(session: &str, input: &str) -> Result<f64, String> {
+fn probe_duration(session: &str, input: &str, cancellation: &Cancellation) -> Result<f64, String> {
     let script = format!(
         r#"
 import json
@@ -190,7 +485,12 @@ result = subprocess.run(
 print("PUDU_TRANSCRIPT_DURATION=" + str(float(json.loads(result.stdout)["format"]["duration"])))
 "#
     );
-    let output = colab(&["exec", "-s", session, "--timeout", "60"], Some(&script))?;
+    let output = colab(
+        &["exec", "-s", session, "--timeout", "60"],
+        Some(&script),
+        cancellation,
+        Duration::from_secs(90),
+    )?;
     output
         .lines()
         .find_map(|line| line.trim().strip_prefix("PUDU_TRANSCRIPT_DURATION="))
@@ -225,5 +525,97 @@ pub(super) fn format_time(seconds: f64) -> String {
         let hours = (seconds / 3_600.0).floor();
         let minutes = ((seconds % 3_600.0) / 60.0).floor();
         format!("{hours:.0}h {minutes:.0}m")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn allocation_fallback_keeps_the_exception_above_the_pyinstaller_footer() {
+        #[cfg(unix)]
+        use std::os::unix::process::ExitStatusExt as _;
+        #[cfg(windows)]
+        use std::os::windows::process::ExitStatusExt as _;
+
+        let output = std::process::Output {
+            status: std::process::ExitStatus::from_raw(if cfg!(unix) { 256 } else { 1 }),
+            stdout: Vec::new(),
+            stderr: concat!(
+                "╭── Traceback ──╮\n",
+                "│ in main       │\n",
+                "╰───────────────╯\n",
+                "SomeError: detail\n",
+                "[PYI-503:ERROR] Failed to execute script 'colab_entry' due to unhandled exception!\n",
+            )
+            .as_bytes()
+            .to_vec(),
+        };
+
+        assert_eq!(
+            classify_allocation_failure(&output).message,
+            "SomeError: detail"
+        );
+    }
+
+    #[test]
+    fn allocation_deadline_covers_requests_backoff_and_headroom() {
+        assert_eq!(allocation_deadline(), Duration::from_mins(11));
+    }
+
+    #[test]
+    fn six_hour_media_has_time_for_each_supported_model() {
+        for model in [WhisperModel::LargeV3, WhisperModel::LargeV3Turbo] {
+            let budget = transcription_timeout(model, Some(21600.0)).as_secs_f64();
+            assert!(budget >= model.estimate(21600.0).processing_seconds * 3.0 + 600.0);
+            assert!(budget > 600.0);
+        }
+    }
+
+    #[test]
+    fn the_script_passes_the_chosen_language_to_whisper() {
+        let fixed = transcription_script(
+            "/content/in.mp3",
+            REMOTE_OUTPUT,
+            WhisperModel::LargeV3Turbo,
+            TranscriptionLanguage::from_identifier("en").unwrap(),
+        );
+        assert!(fixed.contains(r#"language="en", fp16=True"#));
+        let detected = transcription_script(
+            "/content/in.mp3",
+            REMOTE_OUTPUT,
+            WhisperModel::LargeV3Turbo,
+            TranscriptionLanguage::DETECT,
+        );
+        assert!(detected.contains("language=None, fp16=True"));
+        assert!(detected.contains(LANGUAGE_MARKER));
+    }
+
+    #[test]
+    fn the_used_language_is_reported() {
+        let output = "segment\nPUDU_TRANSCRIPT_LANGUAGE=en\nTranscript ready";
+        assert_eq!(
+            language_report(output, TranscriptionLanguage::DETECT).as_deref(),
+            Some("Detected language: en")
+        );
+        assert_eq!(
+            language_report(output, TranscriptionLanguage::SPANISH).as_deref(),
+            Some("Transcript language: en")
+        );
+        assert_eq!(
+            language_report("Transcript ready", TranscriptionLanguage::DETECT),
+            None
+        );
+    }
+
+    #[test]
+    fn unknown_and_invalid_durations_use_a_conservative_budget() {
+        for duration in [None, Some(f64::NAN), Some(-1.0), Some(f64::INFINITY)] {
+            assert_eq!(
+                transcription_timeout(WhisperModel::LargeV3, duration),
+                Duration::from_hours(8)
+            );
+        }
     }
 }
