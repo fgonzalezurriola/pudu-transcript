@@ -289,7 +289,7 @@ pub fn run_queue(
     cancellation: &Cancellation,
     mut emit: impl FnMut(QueueEvent) + Send,
 ) {
-    let mut runtime = ColabRuntime::new(cancellation);
+    let mut runtime = ColabRuntime::new();
     run_queue_with(
         request,
         &SystemSource,
@@ -529,7 +529,7 @@ mod tests {
     }
 
     #[cfg(unix)]
-    fn assert_queue_shares_the_runtime(root: &std::path::Path) {
+    fn assert_queue_shares_the_runtime(root: &std::path::Path, first_fails: bool) {
         use std::fs;
         fs::write(root.join("second.media"), "media").unwrap();
         let request = QueueRequest {
@@ -556,6 +556,22 @@ mod tests {
             "{commands}"
         );
         assert_eq!(commands.lines().last(), Some("stop"));
+        // A failed transcription restarts the kernel before the next source.
+        let restart = commands.lines().position(|line| line == "restart-kernel");
+        let second_upload = commands
+            .lines()
+            .enumerate()
+            .filter(|(_, line)| *line == "upload")
+            .nth(1)
+            .map(|(position, _)| position);
+        assert_eq!(
+            count("restart-kernel"),
+            usize::from(first_fails),
+            "{commands}"
+        );
+        if first_fails {
+            assert_eq!(restart.map(|position| position + 1), second_upload);
+        }
         let transcripts: Vec<_> = events
             .iter()
             .filter_map(|event| match event {
@@ -565,10 +581,8 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(
-            transcripts,
-            [(0, root.join("input-2.txt")), (1, root.join("second.txt"))]
-        );
+        let expected = [(0, root.join("input-2.txt")), (1, root.join("second.txt"))];
+        assert_eq!(transcripts, expected[usize::from(first_fails)..]);
         assert!(matches!(events.last(), Some(QueueEvent::Finished)));
     }
 
@@ -672,9 +686,9 @@ mod tests {
         use std::process::Command;
 
         if let Ok(mode) = std::env::var("PUDU_TEST_PIPELINE_MODE") {
-            if mode == "queue" {
+            if mode.starts_with("queue") {
                 let root = PathBuf::from(std::env::var_os("PUDU_FAKE_ROOT").unwrap());
-                assert_queue_shares_the_runtime(&root);
+                assert_queue_shares_the_runtime(&root, mode == "queue-exec-fails");
             } else {
                 run_fake_pipeline_case(&mode);
             }
@@ -695,6 +709,7 @@ mod tests {
             "alloc-limit",
             "alloc-auth",
             "queue",
+            "queue-exec-fails",
         ] {
             let root = tempfile::tempdir().unwrap();
             fs::write(root.path().join("input.media"), "media").unwrap();
@@ -727,6 +742,9 @@ case "$1" in
     case "$script" in
       *PUDU_TRANSCRIPT_DURATION*) echo PUDU_TRANSCRIPT_DURATION=21600 ;;
       *)
+        case "$PUDU_TEST_PIPELINE_MODE:$script" in
+          queue-exec-fails:*pudu-transcript_input-0.*) echo 'CUDA error' >&2; exit 1 ;;
+        esac
         printf '%s' "$5" > "$PUDU_FAKE_ROOT/timeout"
         touch "$PUDU_FAKE_ROOT/transcribing"
         if [ "$PUDU_TEST_PIPELINE_MODE" = cancel ] || [ "$PUDU_TEST_PIPELINE_MODE" = cancel-url ]; then sleep 30; fi

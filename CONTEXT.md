@@ -59,7 +59,7 @@ The media downloaded for a URL source into a unique directory under the operatin
 
 A named Google Colab runtime requested with a T4 GPU for one queue, which may hold one transcription job. Media is uploaded directly to `/content`; Google Drive is not mounted or used.
 
-When a transcription is interrupted or fails while other sources remain, the kernel is restarted so the next source does not wait behind it.
+When a transcription is interrupted or fails, the kernel is restarted before the next source so it does not wait behind the old work.
 
 The Colab sidecar retries a timed-out allocation POST or a POST that returns HTTP 502, 503, or 504 once. It checks the same notebook for a late assignment before retrying. Allocation has an 11-minute process deadline and finishes before cancellation is honored.
 

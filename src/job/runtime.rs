@@ -72,19 +72,20 @@ fn colab_shell_command(operation: &str) -> Option<String> {
 /// loaded model in the kernel, and is released once.
 pub(super) struct ColabRuntime {
     session: String,
-    /// The whole run's cancellation. A skipped source does not request it.
-    run: Cancellation,
     allocation_uncertain: bool,
     whisper_installed: bool,
+    /// A transcription was interrupted or failed and may still occupy the
+    /// kernel, so the next source restarts it first.
+    kernel_busy: bool,
 }
 
 impl ColabRuntime {
-    pub(super) fn new(run: &Cancellation) -> Self {
+    pub(super) fn new() -> Self {
         Self {
             session: session_name(),
-            run: run.clone(),
             allocation_uncertain: false,
             whisper_installed: false,
+            kernel_busy: false,
         }
     }
 }
@@ -297,6 +298,9 @@ fn run_pipeline(
     emit: &mut dyn FnMut(JobEvent),
 ) -> Result<PathBuf, Failure> {
     let session = runtime.session.as_str();
+    if std::mem::take(&mut runtime.kernel_busy) {
+        restart_kernel(session, emit);
+    }
     let extension = request
         .input
         .extension()
@@ -353,11 +357,8 @@ fn run_pipeline(
         Ok(output) => output,
         Err(error) => {
             // A skipped, timed-out or failed transcription can leave the kernel
-            // busy, which would stall the next source. A cancelled run is
-            // about to release the runtime instead.
-            if !runtime.run.is_requested() {
-                restart_kernel(session, emit);
-            }
+            // busy, which would stall the next source.
+            runtime.kernel_busy = true;
             return Err(Failure::Item(error));
         }
     };
