@@ -344,13 +344,19 @@ def percentile(values, fraction):
 
 
 def run(args, root):
-    binaries = {"Dioxus": args.dioxus.resolve(), "GPUI": args.gpui.resolve()}
+    binaries = {"Dioxus": args.baseline.resolve(), "GPUI": args.gpui.resolve()}
+    if args.gpui_baseline:
+        binaries = {"GPUI release": args.baseline.resolve(), "GPUI release-small": args.gpui.resolve()}
+    layouts = {name: LAYOUTS["GPUI" if args.gpui_baseline else name] for name in binaries}
     display = Display(root, args.sway, args.pointer.resolve(), args.drm, args.gpu_driver)
     try:
         if args.smoke_only:
             for name in binaries:
                 for mode in ("success", "cancel", "close", "cleanup-warning"):
-                    status = smoke(display, binaries[name], name, root / f"{name}-{mode}", mode)
+                    status = smoke(
+                        display, binaries[name], "GPUI" if args.gpui_baseline else name,
+                        root / f"{name}-{mode}", mode,
+                    )
                     print(f"{name} {mode}: {status}", flush=True)
             return
 
@@ -376,7 +382,7 @@ def run(args, root):
             for name in order:
                 work = root / f"{name}-{index}"
                 with display.launch(binaries[name], work, **sidecars) as (app, start):
-                    display.ready(app, LAYOUTS[name])
+                    display.ready(app, layouts[name])
                     ready_ms = 1000 * (perf_counter() - start)
                     sleep(0.5)
                     pss = resident_memory(app.pid)
@@ -386,7 +392,7 @@ def run(args, root):
                     idle = 100 * (cpu_seconds(app.pid) - cpu_before) / (perf_counter() - t)
                     if index < 2:
                         continue
-                    latencies, active = interactions(display, app, LAYOUTS[name], args.clicks)
+                    latencies, active = interactions(display, app, layouts[name], args.clicks)
                     rows.append({
                         "frontend": name,
                         "start_ms": ready_ms,
@@ -419,8 +425,9 @@ def run(args, root):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("dioxus", type=Path)
+    parser.add_argument("baseline", type=Path, help="Dioxus binary, or GPUI release with --gpui-baseline")
     parser.add_argument("gpui", type=Path)
+    parser.add_argument("--gpui-baseline", action="store_true", help="Compare two GPUI build profiles")
     parser.add_argument("--sway", default="sway")
     parser.add_argument("--pointer", type=Path, default=Path("target/bench-pointer"))
     parser.add_argument("--drm", default="/dev/dri/renderD128")

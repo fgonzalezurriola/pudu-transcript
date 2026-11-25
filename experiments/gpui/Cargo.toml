@@ -22,3 +22,11 @@ tempfile = "3.27.0"
 
 [lints.rust]
 unsafe_code = "forbid"
+
+# Keep the benchmark's original release profile available for comparison.
+[profile.release-small]
+inherits = "release"
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+strip = "symbols"

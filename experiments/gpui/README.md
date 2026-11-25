@@ -67,3 +67,38 @@ The script starts a private Sway headless session at 1280×900 and centers each 
 Both release suites passed 30 Rust tests, and `languages --json` produced identical output. The desktop checks drove the real job runner through a URL transcription with offline sidecars, opened the published transcript, and cancelled a running job. GPUI waited for cleanup before exiting on window close and kept the window visible with instructions when the fixture reported a cleanup failure. In the same Sway session, Dioxus hid the window during cleanup, stayed running three seconds after successful cleanup, and kept the window hidden when cleanup failed.
 
 Validation was on Linux Wayland with the URL input. The native file chooser, Windows and macOS packages, and a live Colab transcription remain unverified.
+
+## Size-optimized GPUI build
+
+The experimental crate provides a `release-small` profile. It uses `opt-level = "s"`, full LTO, one codegen unit and symbol stripping. The build trades a longer link for code size while retaining PIE and panic unwinding. [Cargo profile settings](https://doc.rust-lang.org/cargo/reference/profiles.html).
+
+| GPUI build on Linux x86-64 | Executable | Executable with gzip |
+| --- | ---: | ---: |
+| Standard release | 39.06 MiB | 12.35 MiB |
+| Standard release, stripped | 28.60 MiB | 10.94 MiB |
+| Size profile with ThinLTO | 20.06 MiB | 7.66 MiB |
+| Size profile with full LTO | 17.48 MiB | 7.52 MiB |
+
+The selected full-LTO build is 39% smaller than the standard stripped release. ThinLTO is an alternative for development builds where link time matters. The table uses executable bytes and `gzip -n -c` output, with sidecars excluded. Only Linux was measured.
+
+With the same Colab CLI, yt-dlp and Deno in a Linux `.tar.gz` payload, the result was 144.0 MiB for Dioxus, 153.1 MiB for standard GPUI and 148.3 MiB for compact GPUI. The compact build cuts the download by 4.8 MiB versus standard GPUI. This archive test includes only the executable and the three sidecars.
+
+In eight paired launches per profile, visible startup medians were 321 ms for standard release and 325 ms for the compact build. Median source switching was 30 ms across 160 clicks per profile. The median within-pair reduction in idle PSS was 6.4 MiB. The launch sample is too small to judge outliers. Both builds passed the simulated desktop job checks with the same GPUI view and compositor settings. [Raw data](benchmark-size-profile.json).
+
+Build it alongside the normal `release` profile to compare them.
+
+```sh
+CARGO_TARGET_DIR=target/gpui-small cargo build --profile release-small --locked \
+  --manifest-path experiments/gpui/Cargo.toml
+target/gpui-small/release-small/pudu-transcript-gpui
+```
+
+Use the same benchmark setup as above and pass `--gpui-baseline` so both binaries are exercised with the GPUI layout.
+
+```sh
+python experiments/gpui/benchmark.py target/gpui/release/pudu-transcript-gpui \
+  target/gpui-small/release-small/pudu-transcript-gpui --gpui-baseline \
+  --samples 8 --clicks 20 --drm /dev/dri/renderD129 \
+  --gpu-driver /usr/share/vulkan/icd.d/radeon_icd.json \
+  --output target/benchmark-size-profile.json
+```
