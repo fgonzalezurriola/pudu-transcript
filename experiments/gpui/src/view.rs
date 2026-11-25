@@ -371,8 +371,13 @@ impl Pudu {
                     .ok()
                     .and_then(|link| link.playlist.as_ref())
                     .is_some_and(|playlist| playlist.total > PLAYLIST_LIMIT);
-                let updated = view.update_in(cx, |view, _, cx| {
-                    view.queue.resolve(id, result);
+                let updated = view.update_in(cx, |view, window, cx| {
+                    let added = view.queue.resolve(id, result);
+                    let checks: Vec<_> = added
+                        .into_iter()
+                        .filter_map(|id| view.queue.check(id).map(|url| (id, url, false)))
+                        .collect();
+                    Self::resolve(checks, window, cx);
                     if truncated {
                         view.notice = Some(fill(
                             view.t("q-playlist-limit"),

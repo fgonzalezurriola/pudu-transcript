@@ -133,7 +133,29 @@ def scenario_paste(display, binary, work, out, args):
         shot(display, out, "paste")
 
 
+def scenario_live_links(display, binary, work, out, args):
+    """Real yt-dlp and network: a YouTube playlist and a video in a playlist."""
+    import os
+    root = Path(__file__).resolve().parents[2] / "sidecars"
+    sidecars = next(root.glob("*-linux"))
+    with display.launch(
+        binary, work, PUDU_TRANSCRIPT_YT_DLP_PATH=str(sidecars / "yt-dlp"),
+        PUDU_TRANSCRIPT_DENO_PATH=str(sidecars / "deno"), http_proxy="", https_proxy="",
+        PATH=os.environ["PATH"],
+    ) as (app, _):
+        # The real yt-dlp's version check delays the first frame.
+        sleep(5)
+        key(display, "-M", "ctrl", "-k", "l", "-m", "ctrl")
+        key(display, "-d", "4", args.playlist + "\n" + args.video)
+        key(display, "-M", "ctrl", "-k", "Return", "-m", "ctrl")
+        sleep(0.6)
+        shot(display, out, "live-links-reading")
+        sleep(8)
+        shot(display, out, "live-links")
+
+
 SCENARIOS = {
+    "live-links": scenario_live_links,
     "empty": scenario_empty,
     "queue": scenario_queue,
     "failures": scenario_failures,
@@ -155,6 +177,8 @@ def main():
     parser.add_argument("--keep-session", action="store_true", help="Keep logs and fixtures")
     parser.add_argument("--theme", default="", help="Force light or dark")
     parser.add_argument("--suffix", default="", help="Appended to screenshot names")
+    parser.add_argument("--playlist", default="https://www.youtube.com/playlist?list=PLPQHERn1vPbk")
+    parser.add_argument("--video", default="https://www.youtube.com/watch?v=8vAPJgyoO9g&list=PLPQHERn1vPbk")
     args = parser.parse_args()
     width, height = (int(value) for value in args.size.split("x"))
     import benchmark

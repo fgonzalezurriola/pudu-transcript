@@ -255,27 +255,34 @@ impl Queue {
         (!self.contains(&media)).then(|| self.push(media, State::Resolving))
     }
 
-    /// Replace a resolving link with the media it refers to.
-    pub fn resolve(&mut self, id: ItemId, result: Result<ResolvedLink, String>) -> usize {
+    /// Replace a resolving link with the media it refers to, and return the
+    /// added items.
+    pub fn resolve(&mut self, id: ItemId, result: Result<ResolvedLink, String>) -> Vec<ItemId> {
         let Some(position) = self.items.iter().position(|item| item.id == id) else {
-            return 0;
+            return Vec::new();
         };
         if self.items[position].state != State::Resolving {
-            return 0;
+            return Vec::new();
         }
         let link = match result {
             Ok(link) => link,
             Err(error) => {
                 self.items[position].state = State::Unresolved(error);
-                return 0;
+                return Vec::new();
             }
         };
         let placeholder = self.items.remove(position);
+        // A checked playlist video keeps its playlist's name.
+        let known_playlist = match placeholder.media {
+            Media::Link { playlist, .. } => playlist,
+            Media::File(_) => None,
+        };
         let playlist = link
             .playlist
             .as_ref()
-            .and_then(|playlist| playlist.title.clone());
-        let mut added = 0;
+            .and_then(|playlist| playlist.title.clone())
+            .or(known_playlist);
+        let mut added = Vec::new();
         for entry in link.entries {
             let media = Media::Link {
                 url: entry.url,
@@ -288,7 +295,7 @@ impl Queue {
             }
             self.next_id += 1;
             let item = Item {
-                id: if added == 0 {
+                id: if added.is_empty() {
                     placeholder.id
                 } else {
                     self.next_id
@@ -302,10 +309,28 @@ impl Queue {
                 open_error: None,
                 skip: Cancellation::default(),
             };
-            self.items.insert(position + added, item);
-            added += 1;
+            added.push(item.id);
+            self.items.insert(position + added.len() - 1, item);
         }
         added
+    }
+
+    /// Read a playlist video's own metadata again when the playlist listed it
+    /// without a title, which is how private and removed videos appear.
+    pub fn check(&mut self, id: ItemId) -> Option<String> {
+        let item = self.item_mut(id)?;
+        let Media::Link {
+            url, title: None, ..
+        } = &item.media
+        else {
+            return None;
+        };
+        if item.state != State::Ready {
+            return None;
+        }
+        let url = url.clone();
+        item.state = State::Resolving;
+        Some(url)
     }
 
     /// Turn a link to a video in a playlist back into a resolving link, so the
@@ -702,14 +727,62 @@ mod tests {
                 belongs_to_playlist: false,
             }),
         );
-        assert_eq!(added, 2);
+        assert_eq!(added.len(), 2);
         let titles: Vec<_> = queue.items().iter().map(Item::title).collect();
         assert_eq!(titles, ["first.mp3", "One", "Two", "last.mp3"]);
+        assert_eq!(added[0], id);
+        // Only untitled videos are checked again.
+        assert_eq!(queue.check(added[0]), None);
         assert!(!queue.is_resolving());
         assert!(matches!(
             &queue.items()[1].media,
             Media::Link { playlist: Some(name), .. } if name == "Talks"
         ));
+    }
+
+    #[test]
+    fn an_untitled_playlist_video_is_checked_and_keeps_its_playlist() {
+        let mut queue = Queue::default();
+        let id = queue.add_link("https://y/playlist?list=PL").unwrap();
+        let untitled = LinkEntry {
+            url: "https://y/watch?v=private".to_owned(),
+            title: None,
+            duration: None,
+        };
+        let added = queue.resolve(
+            id,
+            Ok(ResolvedLink {
+                entries: vec![link("https://y/watch?v=1", "One"), untitled.clone()],
+                playlist: Some(PlaylistInfo {
+                    title: Some("Talks".to_owned()),
+                    total: 2,
+                }),
+                belongs_to_playlist: false,
+            }),
+        );
+        let url = queue.check(added[1]).unwrap();
+        assert_eq!(url, untitled.url);
+        assert!(queue.is_resolving());
+        queue.resolve(
+            added[1],
+            Ok(ResolvedLink {
+                entries: vec![link(&url, "Found")],
+                playlist: None,
+                belongs_to_playlist: false,
+            }),
+        );
+        let item = queue.item(added[1]).unwrap();
+        assert_eq!(item.title(), "Found");
+        assert!(matches!(&item.media, Media::Link { playlist: Some(name), .. } if name == "Talks"));
+
+        queue.check(added[0]);
+        assert_eq!(queue.item(added[0]).unwrap().state, State::Ready);
+        let private = queue.add_link("https://y/watch?v=gone").unwrap();
+        queue.resolve(private, Err("Private video".to_owned()));
+        assert_eq!(
+            queue.item(private).unwrap().state,
+            State::Unresolved("Private video".to_owned())
+        );
     }
 
     #[test]

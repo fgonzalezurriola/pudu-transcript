@@ -43,7 +43,7 @@ A URL source is one video, not a playlist, live stream, or authenticated/private
 
 ### Link resolution
 
-Reading a link's metadata with yt-dlp, without downloading it, through `job::resolve_link`. A playlist link resolves to its first 200 videos with their titles and durations. A link to one video that also names a playlist, such as a YouTube watch link with `list=`, resolves to that video unless the whole playlist is requested.
+Reading a link's metadata with yt-dlp, without downloading it, through `job::resolve_link`. A playlist link resolves to its first 200 videos with their titles and durations. A link to one video that also names a playlist, such as a YouTube watch link with `list=`, resolves to that video unless the whole playlist is requested. A playlist lists private and removed videos without a title; the GPUI app resolves each untitled video on its own and marks those it cannot read before the run.
 
 ### Prepared input
 
