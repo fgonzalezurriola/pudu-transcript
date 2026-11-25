@@ -1,3 +1,7 @@
+//! The desktop window. GPUI element trees are long builder chains, so the
+//! render functions exceed Clippy's line limit.
+#![allow(clippy::too_many_lines)]
+
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -6,9 +10,9 @@ use std::thread;
 use futures_channel::{mpsc, oneshot};
 use futures_util::StreamExt as _;
 use gpui::{
-    AnyElement, ClipboardItem, Context, Div, HighlightStyle, StyledText, ElementId, Entity, ExternalPaths, FocusHandle, FontWeight, Hsla,
-    MouseButton, SharedString, Subscription, Window, actions, div,
-    prelude::*, px, relative,
+    AnyElement, ClipboardItem, Context, Div, ElementId, Entity, ExternalPaths, FocusHandle,
+    FontWeight, HighlightStyle, Hsla, MouseButton, SharedString, StyledText, Subscription, Window,
+    actions, div, prelude::*, px, relative,
 };
 use gpui_component::{
     Disableable, Icon, IconNamed, IndexPath, Sizable, StyledExt, TitleBar,
@@ -27,7 +31,7 @@ use crate::job::{
 use crate::queue::{Item, ItemId, Media, Queue, State, file_name, links_in};
 use crate::theme::{self, Palette};
 
-actions!(pudu, [ChooseFiles, FocusLinks, Start]);
+actions!(pudu, [ChooseFiles, FocusLinks, Start, Paste]);
 
 /// Below this width the two panels stack.
 const WIDE_LAYOUT: f32 = 860.;
@@ -133,6 +137,10 @@ enum Tab {
     Links,
 }
 
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "Independent view toggles, not a state machine"
+)]
 pub struct Pudu {
     language: Language,
     tab: Tab,
@@ -145,11 +153,13 @@ pub struct Pudu {
     choosing_files: bool,
     close_when_done: bool,
     expanded: HashSet<ItemId>,
+    hovered: Option<ItemId>,
     activity_open: bool,
     notice: Option<String>,
     setup_open: bool,
     setup_running: bool,
     setup_message: Option<Result<(), String>>,
+    window_title: String,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -198,11 +208,13 @@ impl Pudu {
             choosing_files: false,
             close_when_done: false,
             expanded: HashSet::new(),
+            hovered: None,
             activity_open: false,
             notice: None,
             setup_open: false,
             setup_running: false,
             setup_message: None,
+            window_title: crate::TITLE.to_owned(),
             _subscriptions: subscriptions,
         }
     }
@@ -294,17 +306,38 @@ impl Pudu {
         }
         self.links
             .update(cx, |links, cx| links.set_value("", window, cx));
-        self.resolve(jobs, window, cx);
+        Self::resolve(jobs, window, cx);
         cx.notify();
     }
 
+    /// Queue the links and files on the clipboard, outside the links box.
+    fn paste(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(clipboard) = cx.read_from_clipboard().and_then(|item| item.text()) else {
+            return;
+        };
+        let files: Vec<PathBuf> = clipboard
+            .lines()
+            .map(str::trim)
+            .map(|line| line.strip_prefix("file://").map_or(line, |path| path))
+            .map(|line| PathBuf::from(percent_decode(line)))
+            .filter(|path| path.is_absolute() && path.exists())
+            .collect();
+        if !files.is_empty() {
+            self.add_files(files, cx);
+            return;
+        }
+        if links_in(&clipboard).0.is_empty() {
+            return;
+        }
+        self.tab = Tab::Links;
+        self.links.update(cx, |links, cx| {
+            links.set_value(clipboard.trim().to_owned(), window, cx);
+        });
+        self.add_links(window, cx);
+    }
+
     /// Read link metadata on a few background threads.
-    fn resolve(
-        &mut self,
-        jobs: Vec<(ItemId, String, bool)>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn resolve(jobs: Vec<(ItemId, String, bool)>, window: &mut Window, cx: &mut Context<Self>) {
         if jobs.is_empty() {
             return;
         }
@@ -358,7 +391,7 @@ impl Pudu {
 
     fn expand_playlist(&mut self, id: ItemId, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(url) = self.queue.expand_playlist(id) {
-            self.resolve(vec![(id, url, true)], window, cx);
+            Self::resolve(vec![(id, url, true)], window, cx);
             cx.notify();
         }
     }
@@ -506,6 +539,24 @@ impl Render for Pudu {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = Palette::get(cx);
         let wide = window.viewport_size().width >= px(WIDE_LAYOUT);
+        // Show the queue's progress in the taskbar while it runs.
+        let title = match self
+            .queue
+            .summary(self.model.processing_factor())
+            .filter(|_| self.queue.is_running())
+        {
+            Some(summary) => format!(
+                "{}/{} · {}",
+                summary.done + summary.failed + summary.skipped,
+                summary.total,
+                crate::TITLE
+            ),
+            None => crate::TITLE.to_owned(),
+        };
+        if title != self.window_title {
+            window.set_window_title(&title);
+            self.window_title = title;
+        }
         let body = if wide {
             div()
                 .flex()
@@ -558,6 +609,7 @@ impl Render for Pudu {
                 view.set_tab(Tab::Links, window, cx);
             }))
             .on_action(cx.listener(|view, _: &Start, window, cx| view.start(window, cx)))
+            .on_action(cx.listener(|view, _: &Paste, window, cx| view.paste(window, cx)))
             .on_drop(cx.listener(|view, paths: &ExternalPaths, _, cx| {
                 view.add_files(paths.paths().to_vec(), cx);
             }))
@@ -655,14 +707,17 @@ impl Pudu {
             .text_color(palette.muted)
             .child(icon(Glyph::Lock).size_3p5().mt(px(1.)))
             .child(
-                div().flex_1().min_w_0().child(StyledText::new(notice).with_highlights([(
-                    0..label.len(),
-                    HighlightStyle {
-                        color: Some(palette.text),
-                        font_weight: Some(FontWeight::SEMIBOLD),
-                        ..HighlightStyle::default()
-                    },
-                )])),
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(StyledText::new(notice).with_highlights([(
+                        0..label.len(),
+                        HighlightStyle {
+                            color: Some(palette.text),
+                            font_weight: Some(FontWeight::SEMIBOLD),
+                            ..HighlightStyle::default()
+                        },
+                    )])),
             )
     }
 
@@ -903,70 +958,62 @@ impl Pudu {
             ))
             .child(Select::new(&self.spoken).disabled(running))
             .child(div().mt_2().child(field(self.t("q-quality"), "", palette)))
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .gap_2()
-                    .children(qualities.map(|(model, title, hint, glyph)| {
-                        let selected = self.model == model;
-                        div()
-                            .id(title)
-                            .flex_1()
-                            .min_w_0()
-                            .v_flex()
-                            .gap_0p5()
-                            .px_3()
-                            .py_2()
-                            .rounded_lg()
-                            .border_1()
-                            .map(|option| {
-                                if selected {
-                                    option
-                                        .border_color(palette.accent)
-                                        .bg(palette.accent_soft)
+            .child(div().flex().flex_row().gap_2().children(qualities.map(
+                |(model, title, hint, glyph)| {
+                    let selected = self.model == model;
+                    div()
+                        .id(title)
+                        .flex_1()
+                        .min_w_0()
+                        .v_flex()
+                        .gap_0p5()
+                        .px_3()
+                        .py_2()
+                        .rounded_lg()
+                        .border_1()
+                        .map(|option| {
+                            if selected {
+                                option.border_color(palette.accent).bg(palette.accent_soft)
+                            } else {
+                                option.border_color(palette.border)
+                            }
+                        })
+                        .when(running, |option| option.opacity(0.6))
+                        .when(!running, |option| {
+                            option
+                                .cursor_pointer()
+                                .when(!selected, |option| {
+                                    option.hover(|style| style.border_color(palette.strong_border))
+                                })
+                                .on_click(cx.listener(move |view, _, _, cx| {
+                                    view.model = model;
+                                    cx.notify();
+                                }))
+                        })
+                        .child(
+                            div()
+                                .h_flex()
+                                .gap_2()
+                                .child(icon(glyph).size_4().text_color(if selected {
+                                    palette.accent
                                 } else {
-                                    option.border_color(palette.border)
-                                }
-                            })
-                            .when(running, |option| option.opacity(0.6))
-                            .when(!running, |option| {
-                                option
-                                    .cursor_pointer()
-                                    .when(!selected, |option| {
-                                        option.hover(|style| {
-                                            style.border_color(palette.strong_border)
-                                        })
-                                    })
-                                    .on_click(cx.listener(move |view, _, _, cx| {
-                                        view.model = model;
-                                        cx.notify();
-                                    }))
-                            })
-                            .child(
-                                div()
-                                    .h_flex()
-                                    .gap_2()
-                                    .child(icon(glyph).size_4().text_color(if selected {
-                                        palette.accent
-                                    } else {
-                                        palette.muted
-                                    }))
-                                    .child(
-                                        div()
-                                            .text_sm()
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .child(self.t(title)),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(palette.muted)
-                                    .child(self.t(hint)),
-                            )
-                    })),
-            )
+                                    palette.muted
+                                }))
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .child(self.t(title)),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(palette.muted)
+                                .child(self.t(hint)),
+                        )
+                },
+            )))
     }
 
     fn setup(&self, cx: &mut Context<Self>) -> Div {
@@ -1005,16 +1052,13 @@ impl Pudu {
                         })),
                 )
                 .when(self.setup_open, |box_| {
-                    box_.child(
-                        div()
-                            .text_xs()
-                            .text_color(palette.muted)
-                            .child(self.t(if cfg!(windows) {
-                                "setup-instructions-windows"
-                            } else {
-                                "setup-instructions"
-                            })),
-                    )
+                    box_.child(div().text_xs().text_color(palette.muted).child(self.t(
+                        if cfg!(windows) {
+                            "setup-instructions-windows"
+                        } else {
+                            "setup-instructions"
+                        },
+                    )))
                 })
             })
             .when(cfg!(windows), |box_| {
@@ -1094,11 +1138,23 @@ impl Pudu {
                                             "q-cancel-all"
                                         }))
                                         .disabled(
-                                            self.queue.is_cancelling()
-                                                || self.queue.is_releasing(),
+                                            self.queue.is_cancelling() || self.queue.is_releasing(),
                                         )
                                         .tooltip(self.t("q-cancel-confirm"))
                                         .on_click(cx.listener(|view, _, _, cx| view.cancel(cx))),
+                                )
+                            })
+                            .when(!running && self.queue.has_failed_items(), |actions| {
+                                actions.child(
+                                    Button::new("retry-failed")
+                                        .small()
+                                        .ghost()
+                                        .icon(Icon::new(Glyph::Retry))
+                                        .label(self.t("q-retry-failed"))
+                                        .on_click(cx.listener(|view, _, _, cx| {
+                                            view.queue.retry_failed();
+                                            cx.notify();
+                                        })),
                                 )
                             })
                             .when(!running && self.queue.has_finished_items(), |actions| {
@@ -1142,7 +1198,7 @@ impl Pudu {
 
     fn summary(&self, cx: &Context<Self>) -> Option<Div> {
         let palette = Palette::get(cx);
-        let summary = self.queue.summary()?;
+        let summary = self.queue.summary(self.model.processing_factor())?;
         let running = self.queue.is_running();
         let headline = if self.queue.is_cancelling() {
             self.t("cancelling").to_owned()
@@ -1152,7 +1208,11 @@ impl Pudu {
             let State::Working(stage) = item.state else {
                 unreachable!("an active item is working")
             };
-            format!("{} · {}", ui_stage_label(self.language, stage), item.title())
+            format!(
+                "{} · {}",
+                ui_stage_label(self.language, stage),
+                item.title()
+            )
         } else if running {
             self.queue
                 .items()
@@ -1177,7 +1237,10 @@ impl Pudu {
             details.push(fill(
                 self.t("q-summary-running"),
                 &[
-                    ("done", &(summary.done + summary.failed + summary.skipped).to_string()),
+                    (
+                        "done",
+                        &(summary.done + summary.failed + summary.skipped).to_string(),
+                    ),
                     ("total", &summary.total.to_string()),
                 ],
             ));
@@ -1230,19 +1293,14 @@ impl Pudu {
                         .justify_between()
                         .gap_3()
                         .child(
-                            div()
-                                .h_flex()
-                                .gap_2()
-                                .min_w_0()
-                                .child(status)
-                                .child(
-                                    div()
-                                        .min_w_0()
-                                        .truncate()
-                                        .text_sm()
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .child(headline),
-                                ),
+                            div().h_flex().gap_2().min_w_0().child(status).child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_sm()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child(headline),
+                            ),
                         )
                         .child(
                             div()
@@ -1323,44 +1381,33 @@ impl Pudu {
                             .child(self.t("q-empty-body")),
                     ),
             )
-            .child(
-                div()
-                    .v_flex()
-                    .gap_2()
-                    .max_w(px(420.))
-                    .w_full()
-                    .children(steps.iter().enumerate().map(|(index, key)| {
-                        div()
-                            .h_flex()
-                            .items_start()
-                            .gap_3()
-                            .child(
-                                div()
-                                    .size(px(20.))
-                                    .flex_shrink_0()
-                                    .rounded_full()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .bg(palette.raised)
-                                    .text_xs()
-                                    .text_color(palette.muted)
-                                    .child((index + 1).to_string()),
-                            )
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .text_color(palette.muted)
-                                    .child(self.t(key)),
-                            )
-                    })),
-            )
+            .child(div().v_flex().gap_2().max_w(px(420.)).w_full().children(
+                steps.iter().enumerate().map(|(index, key)| {
+                    div()
+                        .h_flex()
+                        .items_start()
+                        .gap_3()
+                        .child(
+                            div()
+                                .size(px(20.))
+                                .flex_shrink_0()
+                                .rounded_full()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .bg(palette.raised)
+                                .text_xs()
+                                .text_color(palette.muted)
+                                .child((index + 1).to_string()),
+                        )
+                        .child(div().text_sm().text_color(palette.muted).child(self.t(key)))
+                }),
+            ))
     }
 
     fn row(&self, item: &Item, cx: &mut Context<Self>) -> AnyElement {
         let palette = Palette::get(cx);
         let id = item.id;
-        let running = self.queue.is_running();
         let expanded = self.expanded.contains(&id);
         let active = self.queue.active().is_some_and(|active| active.id == id);
         let glyph = match &item.media {
@@ -1371,7 +1418,169 @@ impl Pudu {
             } => Glyph::ListVideo,
             Media::Link { .. } => Glyph::Link,
         };
-        let subtitle = match (&item.state, &item.media) {
+        let (status_icon, status_text, status_color) = self.status(item, palette);
+        let error = match &item.state {
+            State::Failed(error) | State::Unresolved(error) => {
+                Some(without_command(error).to_owned())
+            }
+            _ => item.open_error.clone(),
+        };
+        let (actions, secondary) = self.row_actions(item, expanded, cx);
+        let subtitle = self.subtitle(item);
+
+        div()
+            .id(ElementId::from(("item", id)))
+            .on_hover(cx.listener(move |view, hovered: &bool, _, cx| {
+                if *hovered {
+                    view.hovered = Some(id);
+                } else if view.hovered == Some(id) {
+                    view.hovered = None;
+                }
+                cx.notify();
+            }))
+            .v_flex()
+            .gap_2()
+            .px_5()
+            .py_3()
+            .border_b_1()
+            .border_color(palette.border)
+            .map(|row| {
+                if active {
+                    row.bg(palette.accent_soft)
+                } else {
+                    row.hover(|style| style.bg(palette.background))
+                }
+            })
+            .child(
+                div()
+                    .h_flex()
+                    .gap_3()
+                    .child(
+                        div()
+                            .size(px(34.))
+                            .flex_shrink_0()
+                            .rounded_lg()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .bg(palette.raised)
+                            .child(icon(glyph).size_4().text_color(palette.muted)),
+                    )
+                    .child(
+                        div()
+                            .v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_sm()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child(item.title()),
+                            )
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_xs()
+                                    .text_color(palette.muted)
+                                    .child(subtitle),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .h_flex()
+                            .flex_shrink_0()
+                            .gap_1p5()
+                            .text_xs()
+                            .text_color(status_color)
+                            .child(status_icon)
+                            .child(status_text),
+                    )
+                    .child(div().h_flex().flex_shrink_0().gap_0p5().children(actions))
+                    .child(
+                        div()
+                            .h_flex()
+                            .flex_shrink_0()
+                            .gap_0p5()
+                            // Shown only on hover, so titles keep the width.
+                            .when(expanded || self.hovered == Some(id), |actions| {
+                                actions.children(secondary)
+                            }),
+                    ),
+            )
+            .when_some(self.progress(item, palette), |row, progress| {
+                row.child(progress)
+            })
+            .when_some(error, |row, error| {
+                row.child(
+                    div()
+                        .pl(px(46.))
+                        .text_xs()
+                        .text_color(palette.danger)
+                        .when(!expanded, |error| error.line_clamp(3))
+                        .child(error),
+                )
+            })
+            .when_some(item.warning.clone(), |row, warning| {
+                row.child(div().pl(px(46.)).child(alert(warning, palette)))
+            })
+            .when(expanded, |row| {
+                row.child(
+                    div()
+                        .ml(px(46.))
+                        .v_flex()
+                        .gap_0p5()
+                        .p_2()
+                        .rounded_md()
+                        .bg(palette.background)
+                        .font_family("monospace")
+                        .text_xs()
+                        .text_color(palette.muted)
+                        .children(
+                            item.logs
+                                .iter()
+                                .rev()
+                                .take(12)
+                                .rev()
+                                .map(|line| div().child(line.clone())),
+                        ),
+                )
+            })
+            .into_any_element()
+    }
+
+    /// The stage bar and time left of a working item.
+    fn progress(&self, item: &Item, palette: Palette) -> Option<Div> {
+        let State::Working(stage) = item.state else {
+            return None;
+        };
+        let estimate = item
+            .estimate
+            .filter(|_| stage == Stage::Transcribing)
+            .map(|estimate| {
+                fill(
+                    self.t("q-time-left"),
+                    &[("time", &job::format_time(estimate.processing_seconds))],
+                )
+            });
+        Some(
+            div()
+                .pl(px(46.))
+                .v_flex()
+                .gap_1()
+                .child(bar(
+                    f32::from(stage.progress()) / 100.,
+                    palette.accent,
+                    palette,
+                ))
+                .when_some(estimate, |progress, estimate| {
+                    progress.child(div().text_xs().text_color(palette.muted).child(estimate))
+                }),
+        )
+    }
+
+    fn subtitle(&self, item: &Item) -> String {
+        match (&item.state, &item.media) {
             (State::Done(path), _) => fill(self.t("q-saved-as"), &[("name", &file_name(path))]),
             (_, Media::File(path)) => path.parent().map(home_relative).unwrap_or_default(),
             (
@@ -1387,15 +1596,18 @@ impl Pudu {
                 .flatten()
                 .collect::<Vec<_>>()
                 .join(" · "),
-        };
-        let (status_icon, status_text, status_color) = self.status(item, palette);
-        let error = match &item.state {
-            State::Failed(error) | State::Unresolved(error) => {
-                Some(without_command(error).to_owned())
-            }
-            _ => item.open_error.clone(),
-        };
+        }
+    }
 
+    /// The row's main actions, and those shown on hover.
+    fn row_actions(
+        &self,
+        item: &Item,
+        expanded: bool,
+        cx: &mut Context<Self>,
+    ) -> (Vec<AnyElement>, Vec<AnyElement>) {
+        let id = item.id;
+        let running = self.queue.is_running();
         let mut actions: Vec<AnyElement> = Vec::new();
         let mut secondary: Vec<AnyElement> = Vec::new();
         let button = |name: &'static str| Button::new(ElementId::from((name, id)));
@@ -1503,154 +1715,17 @@ impl Pudu {
                     .into_any_element(),
             );
         }
-
-        let group = SharedString::from(format!("item-{id}"));
-        div()
-            .id(ElementId::from(("item", id)))
-            .group(group.clone())
-            .v_flex()
-            .gap_2()
-            .px_5()
-            .py_3()
-            .border_b_1()
-            .border_color(palette.border)
-            .when(active, |row| row.bg(palette.accent_soft))
-            .child(
-                div()
-                    .h_flex()
-                    .gap_3()
-                    .child(
-                        div()
-                            .size(px(34.))
-                            .flex_shrink_0()
-                            .rounded_lg()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .bg(palette.raised)
-                            .child(icon(glyph).size_4().text_color(palette.muted)),
-                    )
-                    .child(
-                        div()
-                            .v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .child(
-                                div()
-                                    .truncate()
-                                    .text_sm()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .child(item.title()),
-                            )
-                            .child(
-                                div()
-                                    .truncate()
-                                    .text_xs()
-                                    .text_color(palette.muted)
-                                    .child(subtitle),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .h_flex()
-                            .flex_shrink_0()
-                            .gap_1p5()
-                            .text_xs()
-                            .text_color(status_color)
-                            .child(status_icon)
-                            .child(status_text),
-                    )
-                    .child(div().h_flex().flex_shrink_0().gap_0p5().children(actions))
-                    .child(
-                        div()
-                            .h_flex()
-                            .flex_shrink_0()
-                            .gap_0p5()
-                            .when(!expanded, |actions| {
-                                actions
-                                    .opacity(0.)
-                                    .group_hover(group, |style| style.opacity(1.))
-                            })
-                            .children(secondary),
-                    ),
-            )
-            .when_some(
-                match item.state {
-                    State::Working(stage) => Some(stage),
-                    _ => None,
-                },
-                |row, stage| {
-                    let estimate = item
-                        .estimate
-                        .filter(|_| stage == Stage::Transcribing)
-                        .map(|estimate| {
-                            fill(
-                                self.t("q-time-left"),
-                                &[("time", &job::format_time(estimate.processing_seconds))],
-                            )
-                        });
-                    row.child(
-                        div()
-                            .pl(px(46.))
-                            .v_flex()
-                            .gap_1()
-                            .child(bar(
-                                f32::from(stage.progress()) / 100.,
-                                palette.accent,
-                                palette,
-                            ))
-                            .when_some(estimate, |progress, estimate| {
-                                progress.child(
-                                    div().text_xs().text_color(palette.muted).child(estimate),
-                                )
-                            }),
-                    )
-                },
-            )
-            .when_some(error, |row, error| {
-                row.child(
-                    div()
-                        .pl(px(46.))
-                        .text_xs()
-                        .text_color(palette.danger)
-                        .when(!expanded, |error| error.line_clamp(3))
-                        .child(error),
-                )
-            })
-            .when_some(item.warning.clone(), |row, warning| {
-                row.child(div().pl(px(46.)).child(alert(warning, palette)))
-            })
-            .when(expanded, |row| {
-                row.child(
-                    div()
-                        .ml(px(46.))
-                        .v_flex()
-                        .gap_0p5()
-                        .p_2()
-                        .rounded_md()
-                        .bg(palette.background)
-                        .font_family("monospace")
-                        .text_xs()
-                        .text_color(palette.muted)
-                        .children(
-                            item.logs
-                                .iter()
-                                .rev()
-                                .take(12)
-                                .rev()
-                                .map(|line| div().child(line.clone())),
-                        ),
-                )
-            })
-            .into_any_element()
+        (actions, secondary)
     }
 
     fn in_run(&self, id: ItemId) -> bool {
         self.queue.is_running()
-            && self
-                .queue
-                .item(id)
-                .is_some_and(|item| !matches!(item.state, State::Ready | State::Resolving | State::Unresolved(_)))
+            && self.queue.item(id).is_some_and(|item| {
+                !matches!(
+                    item.state,
+                    State::Ready | State::Resolving | State::Unresolved(_)
+                )
+            })
     }
 
     fn status(&self, item: &Item, palette: Palette) -> (AnyElement, String, Hsla) {
@@ -1660,9 +1735,14 @@ impl Pudu {
                 .color(palette.accent)
                 .into_any_element()
         };
-        let glyph = |glyph: Glyph, color: Hsla| icon(glyph).size_3p5().text_color(color).into_any_element();
+        let glyph =
+            |glyph: Glyph, color: Hsla| icon(glyph).size_3p5().text_color(color).into_any_element();
         match &item.state {
-            State::Resolving => (spinner(), self.t("q-state-resolving").to_owned(), palette.muted),
+            State::Resolving => (
+                spinner(),
+                self.t("q-state-resolving").to_owned(),
+                palette.muted,
+            ),
             State::Unresolved(_) => (
                 glyph(Glyph::CircleX, palette.danger),
                 self.t("q-state-unresolved").to_owned(),
@@ -1683,7 +1763,11 @@ impl Pudu {
                 ui_stage_label(self.language, *stage).to_owned(),
                 palette.text,
             ),
-            State::Skipping => (spinner(), self.t("q-state-skipping").to_owned(), palette.muted),
+            State::Skipping => (
+                spinner(),
+                self.t("q-state-skipping").to_owned(),
+                palette.muted,
+            ),
             State::Done(_) => (
                 glyph(Glyph::CircleCheck, palette.success),
                 self.t("q-state-done").to_owned(),
@@ -1790,12 +1874,7 @@ fn field(title: &'static str, hint: &'static str, palette: Palette) -> Div {
     div()
         .v_flex()
         .gap_0p5()
-        .child(
-            div()
-                .text_sm()
-                .font_weight(FontWeight::MEDIUM)
-                .child(title),
-        )
+        .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(title))
         .when(!hint.is_empty(), |field| {
             field.child(div().text_xs().text_color(palette.muted).child(hint))
         })
@@ -1862,6 +1941,30 @@ fn command_in(message: &str) -> Option<&str> {
     rest.split_once('`').map(|(command, _)| command)
 }
 
+/// Decode `%XX` escapes, as in the `file://` URIs file managers copy.
+fn percent_decode(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        let hex = bytes
+            .get(index + 1..index + 3)
+            .and_then(|pair| std::str::from_utf8(pair).ok())
+            .and_then(|pair| u8::from_str_radix(pair, 16).ok());
+        match (bytes[index], hex) {
+            (b'%', Some(byte)) => {
+                decoded.push(byte);
+                index += 3;
+            }
+            (byte, _) => {
+                decoded.push(byte);
+                index += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&decoded).into_owned()
+}
+
 /// Replace `{ $name }` placeholders in a catalog message.
 fn fill(template: &str, values: &[(&str, &str)]) -> String {
     values
@@ -1904,7 +2007,8 @@ fn host(url: &str) -> String {
 }
 
 fn clock(seconds: f64) -> String {
-    let total = seconds.round() as u64;
+    let total = std::time::Duration::try_from_secs_f64(seconds.round())
+        .map_or(0, |duration| duration.as_secs());
     let (hours, minutes, seconds) = (total / 3600, total % 3600 / 60, total % 60);
     if hours > 0 {
         format!("{hours}:{minutes:02}:{seconds:02}")
@@ -1933,6 +2037,11 @@ mod tests {
         );
         assert_eq!(without_command("Unsupported URL"), "Unsupported URL");
         assert_eq!(
+            percent_decode("/m/clase%204%20-%20f%C3%ADsica.mp3"),
+            "/m/clase 4 - física.mp3"
+        );
+        assert_eq!(percent_decode("100%"), "100%");
+        assert_eq!(
             command_in("Cleanup warning: x. Run `colab stop -s a` if the session still exists."),
             Some("colab stop -s a")
         );
@@ -1957,7 +2066,9 @@ mod tests {
         for key in keys {
             for catalog in catalogs {
                 assert!(
-                    catalog.lines().any(|line| line.starts_with(&format!("{key} = "))),
+                    catalog
+                        .lines()
+                        .any(|line| line.starts_with(&format!("{key} = "))),
                     "{key} is missing"
                 );
             }

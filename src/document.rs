@@ -16,7 +16,10 @@ pub fn open(path: &Path) -> Result<(), String> {
 }
 
 /// Open the folder that contains a file in the system's file manager.
-#[allow(dead_code, reason = "Only the GPUI frontend shows transcripts in their folder")]
+#[allow(
+    dead_code,
+    reason = "Only the GPUI frontend shows transcripts in their folder"
+)]
 pub fn reveal(path: &Path) -> Result<(), String> {
     #[cfg(windows)]
     let path = std::path::absolute(path).map_err(|error| error.to_string())?;

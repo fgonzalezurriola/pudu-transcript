@@ -307,7 +307,10 @@ pub fn resolve_link(
             .lines()
             .rev()
             .find_map(|line| line.trim().strip_prefix("ERROR:"))
-            .map_or_else(|| command_failure("yt-dlp", &output), |line| line.trim().to_owned()));
+            .map_or_else(
+                || command_failure("yt-dlp", &output),
+                |line| line.trim().to_owned(),
+            ));
     }
     parse_resolution(url, &String::from_utf8_lossy(&output.stdout))
 }
@@ -365,7 +368,7 @@ fn parse_resolution(url: &str, stdout: &str) -> Result<ResolvedLink, String> {
     })
 }
 
-/// Whether a link carries a playlist parameter, as YouTube watch links do.
+/// Whether a link carries a `list=` playlist parameter.
 fn names_a_playlist(url: &str) -> bool {
     url.split_once('?').is_some_and(|(_, query)| {
         query
@@ -500,7 +503,9 @@ mod tests {
         assert_eq!(link.playlist, None);
         assert!(link.belongs_to_playlist);
         assert_eq!(link.entries.len(), 1);
-        assert!(!names_a_playlist("https://example.com/watch?v=a&playlist=1"));
+        assert!(!names_a_playlist(
+            "https://example.com/watch?v=a&playlist=1"
+        ));
         assert!(parse_resolution("https://example.com", "").is_err());
     }
 

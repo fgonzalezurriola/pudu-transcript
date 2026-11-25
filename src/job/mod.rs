@@ -10,7 +10,10 @@ use std::thread;
 
 pub use language::TranscriptionLanguage;
 pub use process::Cancellation;
-#[allow(unused_imports, reason = "Each frontend uses a different part of the link API")]
+#[allow(
+    unused_imports,
+    reason = "Each frontend uses a different part of the link API"
+)]
 pub use source::{JobSource, LinkEntry, PLAYLIST_LIMIT, PlaylistInfo, ResolvedLink, resolve_link};
 
 use runtime::ColabRuntime;
@@ -287,7 +290,13 @@ pub fn run_queue(
     mut emit: impl FnMut(QueueEvent) + Send,
 ) {
     let mut runtime = ColabRuntime::new(cancellation);
-    run_queue_with(request, &SystemSource, &mut runtime, cancellation, &mut emit);
+    run_queue_with(
+        request,
+        &SystemSource,
+        &mut runtime,
+        cancellation,
+        &mut emit,
+    );
 }
 
 fn run_queue_with(
@@ -445,10 +454,6 @@ mod tests {
         if mode == "before" {
             cancellation.cancel();
         }
-        if mode == "queue" {
-            assert_queue_shares_the_runtime(&root);
-            return;
-        }
         let mut events = Vec::new();
         run(
             &JobRequest {
@@ -535,11 +540,18 @@ mod tests {
             language: TranscriptionLanguage::SPANISH,
         };
         let mut events = Vec::new();
-        run_queue(&request, &Cancellation::default(), |event| events.push(event));
+        run_queue(&request, &Cancellation::default(), |event| {
+            events.push(event);
+        });
         let commands = fs::read_to_string(root.join("commands")).unwrap();
         let count = |name: &str| commands.lines().filter(|line| *line == name).count();
         assert_eq!(
-            [count("new"), count("install"), count("upload"), count("stop")],
+            [
+                count("new"),
+                count("install"),
+                count("upload"),
+                count("stop")
+            ],
             [1, 1, 2, 1],
             "{commands}"
         );
@@ -547,7 +559,9 @@ mod tests {
         let transcripts: Vec<_> = events
             .iter()
             .filter_map(|event| match event {
-                QueueEvent::Item(index, JobEvent::Finished(Ok(path))) => Some((*index, path.clone())),
+                QueueEvent::Item(index, JobEvent::Finished(Ok(path))) => {
+                    Some((*index, path.clone()))
+                }
                 _ => None,
             })
             .collect();
@@ -658,7 +672,12 @@ mod tests {
         use std::process::Command;
 
         if let Ok(mode) = std::env::var("PUDU_TEST_PIPELINE_MODE") {
-            run_fake_pipeline_case(&mode);
+            if mode == "queue" {
+                let root = PathBuf::from(std::env::var_os("PUDU_FAKE_ROOT").unwrap());
+                assert_queue_shares_the_runtime(&root);
+            } else {
+                run_fake_pipeline_case(&mode);
+            }
             return;
         }
 
@@ -813,7 +832,9 @@ printf '%s\n' "$file"
             cancellation.check()?;
             match name.split_once(':') {
                 Some(("fail", reason)) => Err(reason.to_owned()),
-                _ => Ok(PreparedInput::for_test(PathBuf::from(format!("{name}.txt")))),
+                _ => Ok(PreparedInput::for_test(PathBuf::from(format!(
+                    "{name}.txt"
+                )))),
             }
         }
     }
@@ -995,7 +1016,13 @@ printf '%s\n' "$file"
         let events = run_fake(&request, &mut runtime, &Cancellation::default());
         assert_eq!(
             outcomes(&events, 5),
-            ["ok:0.txt", "ok:1.txt", "error: exec failed", "error: gone", "ok:4.txt"]
+            [
+                "ok:0.txt",
+                "ok:1.txt",
+                "error: exec failed",
+                "error: gone",
+                "ok:4.txt"
+            ]
         );
         let journal = runtime.journal.entries();
         assert_eq!(journal.iter().filter(|line| *line == "allocate").count(), 1);

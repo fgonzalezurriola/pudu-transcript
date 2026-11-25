@@ -31,6 +31,8 @@ class Layout:
     submit: tuple[int, int]
     cancel: tuple[int, int]
     open_file: tuple[int, int]
+    # Bright pixels the selected source tab shows once the window is ready.
+    tab_pixels: int = 400
 
 
 LAYOUTS = {
@@ -44,7 +46,21 @@ LAYOUTS = {
         cancel=(640, 555),
         open_file=(640, 553),
     ),
-    "GPUI": Layout(  # Calibrated against the GPUI release build.
+    # The queue layout: the empty queue's heading stands in for the mascot,
+    # and the selected tab has a dark background with a light label.
+    "GPUI": Layout(
+        tabs=((215, 190), (392, 190)),
+        logo=(750, 408, 190, 18),
+        initial_tab=(212, 182, 40, 16),
+        source_content=(130, 225, 300, 70),
+        url_field=(305, 260),
+        submit=(305, 662),
+        cancel=(1120, 144),
+        open_file=(1000, 255),
+        tab_pixels=40,
+    ),
+    # The single-job GPUI prototype in commit a573218.
+    "GPUI prototype": Layout(
         tabs=((490, 403), (780, 403)),
         logo=(604, 184, 74, 52),
         initial_tab=(410, 397, 40, 16),
@@ -170,10 +186,10 @@ class Display:
             if app.poll() is not None:
                 raise RuntimeError(f"Application exited with code {app.returncode}")
             logo = self.frame(layout.logo).convert("L").histogram()
-            if sum(logo[:20]) < 50 or sum(logo[210:]) < 40:
+            if sum(logo[:40]) < 50 or sum(logo[200:]) < 40:
                 return False
             tab = self.frame(layout.initial_tab).convert("L").histogram()
-            return sum(tab[160:]) >= 400
+            return sum(tab[160:]) >= layout.tab_pixels
 
         self.wait(visible)
 
@@ -282,6 +298,8 @@ def scroll_bottom(display):
 
 
 def smoke(display, binary, name, work, mode):
+    if name == "GPUI":
+        return "skipped: ui_review.py drives the GPUI queue"
     layout = LAYOUTS[name]
     job_seconds = "0.6" if mode == "success" else "15"
     with display.launch(
@@ -344,7 +362,7 @@ def percentile(values, fraction):
 
 
 def run(args, root):
-    binaries = {"Dioxus": args.baseline.resolve(), "GPUI": args.gpui.resolve()}
+    binaries = {args.baseline_layout: args.baseline.resolve(), "GPUI": args.gpui.resolve()}
     if args.gpui_baseline:
         binaries = {"GPUI release": args.baseline.resolve(), "GPUI release-small": args.gpui.resolve()}
     layouts = {name: LAYOUTS["GPUI" if args.gpui_baseline else name] for name in binaries}
@@ -428,6 +446,8 @@ def main():
     parser.add_argument("baseline", type=Path, help="Dioxus binary, or GPUI release with --gpui-baseline")
     parser.add_argument("gpui", type=Path)
     parser.add_argument("--gpui-baseline", action="store_true", help="Compare two GPUI build profiles")
+    parser.add_argument("--baseline-layout", default="Dioxus", choices=["Dioxus", "GPUI prototype"],
+                        help="Layout of the baseline binary")
     parser.add_argument("--sway", default="sway")
     parser.add_argument("--pointer", type=Path, default=Path("target/bench-pointer"))
     parser.add_argument("--drm", default="/dev/dri/renderD128")

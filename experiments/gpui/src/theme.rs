@@ -95,7 +95,11 @@ pub fn sync(window: &mut Window, cx: &mut App) {
 fn apply(dark: bool, window: Option<&mut Window>, cx: &mut App) {
     let palette = if dark { DARK() } else { LIGHT() };
     Theme::change(
-        if dark { ThemeMode::Dark } else { ThemeMode::Light },
+        if dark {
+            ThemeMode::Dark
+        } else {
+            ThemeMode::Light
+        },
         None,
         cx,
     );

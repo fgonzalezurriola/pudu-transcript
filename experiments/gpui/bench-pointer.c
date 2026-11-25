@@ -62,6 +62,8 @@ int main(void)
             zwlr_virtual_pointer_v1_button(pointer, ms, BTN_LEFT, WL_POINTER_BUTTON_STATE_PRESSED);
             zwlr_virtual_pointer_v1_frame(pointer);
             zwlr_virtual_pointer_v1_button(pointer, ms, BTN_LEFT, WL_POINTER_BUTTON_STATE_RELEASED);
+        } else if (action == 'm') {
+            // Move only, for hover states.
         } else if (action == 'd' || action == 'u') {
             int steps = action == 'd' ? 12 : -12;
             zwlr_virtual_pointer_v1_axis_source(pointer, WL_POINTER_AXIS_SOURCE_WHEEL);

@@ -38,23 +38,50 @@ const ICONS: &[(&str, &[u8])] = &[
     ("music", include_bytes!("../assets/icons/music.svg")),
     ("film", include_bytes!("../assets/icons/film.svg")),
     ("link", include_bytes!("../assets/icons/link.svg")),
-    ("list-video", include_bytes!("../assets/icons/list-video.svg")),
+    (
+        "list-video",
+        include_bytes!("../assets/icons/list-video.svg"),
+    ),
     ("lock", include_bytes!("../assets/icons/lock.svg")),
-    ("rotate-ccw", include_bytes!("../assets/icons/rotate-ccw.svg")),
-    ("skip-forward", include_bytes!("../assets/icons/skip-forward.svg")),
+    (
+        "rotate-ccw",
+        include_bytes!("../assets/icons/rotate-ccw.svg"),
+    ),
+    (
+        "skip-forward",
+        include_bytes!("../assets/icons/skip-forward.svg"),
+    ),
     ("clock", include_bytes!("../assets/icons/clock.svg")),
     ("file-text", include_bytes!("../assets/icons/file-text.svg")),
     ("zap", include_bytes!("../assets/icons/zap.svg")),
     ("target", include_bytes!("../assets/icons/target.svg")),
     ("plus", include_bytes!("../assets/icons/plus.svg")),
     ("x", include_bytes!("../assets/icons/x.svg")),
-    ("folder-open", include_bytes!("../assets/icons/folder-open.svg")),
-    ("circle-check", include_bytes!("../assets/icons/circle-check.svg")),
+    (
+        "folder-open",
+        include_bytes!("../assets/icons/folder-open.svg"),
+    ),
+    (
+        "circle-check",
+        include_bytes!("../assets/icons/circle-check.svg"),
+    ),
     ("circle-x", include_bytes!("../assets/icons/circle-x.svg")),
-    ("circle-dashed", include_bytes!("../assets/icons/circle-dashed.svg")),
-    ("triangle-alert", include_bytes!("../assets/icons/triangle-alert.svg")),
-    ("chevron-down", include_bytes!("../assets/icons/chevron-down.svg")),
-    ("chevron-right", include_bytes!("../assets/icons/chevron-right.svg")),
+    (
+        "circle-dashed",
+        include_bytes!("../assets/icons/circle-dashed.svg"),
+    ),
+    (
+        "triangle-alert",
+        include_bytes!("../assets/icons/triangle-alert.svg"),
+    ),
+    (
+        "chevron-down",
+        include_bytes!("../assets/icons/chevron-down.svg"),
+    ),
+    (
+        "chevron-right",
+        include_bytes!("../assets/icons/chevron-right.svg"),
+    ),
     ("globe", include_bytes!("../assets/icons/globe.svg")),
     ("trash", include_bytes!("../assets/icons/trash.svg")),
     ("copy", include_bytes!("../assets/icons/copy.svg")),
@@ -94,6 +121,7 @@ fn main() -> ExitCode {
                     KeyBinding::new("secondary-o", view::ChooseFiles, Some("Pudu")),
                     KeyBinding::new("secondary-l", view::FocusLinks, Some("Pudu")),
                     KeyBinding::new("secondary-enter", view::Start, Some("Pudu")),
+                    KeyBinding::new("secondary-v", view::Paste, Some("Pudu")),
                 ]);
                 cx.on_window_closed(|cx| {
                     if cx.windows().is_empty() {

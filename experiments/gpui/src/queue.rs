@@ -175,9 +175,7 @@ impl Queue {
     }
 
     pub fn is_resolving(&self) -> bool {
-        self.items
-            .iter()
-            .any(|item| item.state == State::Resolving)
+        self.items.iter().any(|item| item.state == State::Resolving)
     }
 
     /// Sources the next run would transcribe.
@@ -186,9 +184,9 @@ impl Queue {
     }
 
     pub fn has_finished_items(&self) -> bool {
-        self.items.iter().any(|item| {
-            item.state.is_finished() || matches!(item.state, State::Unresolved(_))
-        })
+        self.items
+            .iter()
+            .any(|item| item.state.is_finished() || matches!(item.state, State::Unresolved(_)))
     }
 
     fn contains(&self, media: &Media) -> bool {
@@ -290,7 +288,11 @@ impl Queue {
             }
             self.next_id += 1;
             let item = Item {
-                id: if added == 0 { placeholder.id } else { self.next_id },
+                id: if added == 0 {
+                    placeholder.id
+                } else {
+                    self.next_id
+                },
                 media,
                 state: State::Ready,
                 estimate: None,
@@ -344,6 +346,25 @@ impl Queue {
             State::Working(_) => State::Skipping,
             ref state => state.clone(),
         };
+    }
+
+    /// Queue every failed source again.
+    pub fn retry_failed(&mut self) {
+        let failed: Vec<_> = self
+            .items
+            .iter()
+            .filter(|item| matches!(item.state, State::Failed(_)))
+            .map(|item| item.id)
+            .collect();
+        for id in failed {
+            self.retry(id);
+        }
+    }
+
+    pub fn has_failed_items(&self) -> bool {
+        self.items
+            .iter()
+            .any(|item| matches!(item.state, State::Failed(_)))
     }
 
     /// Queue a failed or skipped source again.
@@ -508,27 +529,40 @@ impl Queue {
         }
     }
 
-    /// The current run, or the last one when idle.
-    pub fn summary(&self) -> Option<Summary> {
-        let members = self
-            .run
-            .as_ref()
-            .map_or(&self.last_run, |run| &run.members);
+    /// The current run, or the last one when idle. `processing_factor` turns a
+    /// link's known duration into an estimate before its upload.
+    pub fn summary(&self, processing_factor: f64) -> Option<Summary> {
+        let members = self.run.as_ref().map_or(&self.last_run, |run| &run.members);
         let items: Vec<_> = members.iter().filter_map(|id| self.item(*id)).collect();
         if items.is_empty() {
             return None;
         }
-        let count = |wanted: fn(&State) -> bool| items.iter().filter(|item| wanted(&item.state)).count();
+        let count =
+            |wanted: fn(&State) -> bool| items.iter().filter(|item| wanted(&item.state)).count();
+        #[allow(
+            clippy::cast_precision_loss,
+            reason = "A queue holds far fewer than 2^23 items"
+        )]
         let progress =
             items.iter().map(|item| item.state.progress()).sum::<f32>() / items.len() as f32;
         let remaining_seconds = items
             .iter()
             .filter(|item| !item.state.is_finished())
             .map(|item| {
-                item.estimate.map(|estimate| match item.state {
-                    State::Working(Stage::Downloading | Stage::CleaningUp) => 0.,
-                    _ => estimate.processing_seconds,
-                })
+                let known = match &item.media {
+                    Media::Link {
+                        duration: Some(seconds),
+                        ..
+                    } => Some(seconds * processing_factor),
+                    _ => None,
+                };
+                item.estimate
+                    .map(|estimate| estimate.processing_seconds)
+                    .or(known)
+                    .map(|seconds| match item.state {
+                        State::Working(Stage::Downloading | Stage::CleaningUp) => 0.,
+                        _ => seconds,
+                    })
             })
             .sum::<Option<f64>>();
         Some(Summary {
@@ -583,7 +617,8 @@ pub fn links_in(text: &str) -> (Vec<String>, usize) {
     let mut links = Vec::new();
     let mut ignored = 0;
     for word in text.split_whitespace() {
-        let word = word.trim_matches(|ch: char| matches!(ch, '<' | '>' | '"' | '\'' | ',' | '(' | ')'));
+        let word =
+            word.trim_matches(|ch: char| matches!(ch, '<' | '>' | '"' | '\'' | ',' | '(' | ')'));
         if word.is_empty() {
             continue;
         }
@@ -629,7 +664,10 @@ mod tests {
         let (links, ignored) = links_in(
             "https://a.test/1\n  <https://a.test/2>, notes https://a.test/1\nhttp://b.test",
         );
-        assert_eq!(links, ["https://a.test/1", "https://a.test/2", "http://b.test"]);
+        assert_eq!(
+            links,
+            ["https://a.test/1", "https://a.test/2", "http://b.test"]
+        );
         assert_eq!(ignored, 1);
     }
 
@@ -648,7 +686,9 @@ mod tests {
         let (_directory, paths) = files(&["first.mp3", "last.mp3"]);
         let mut queue = Queue::default();
         queue.add_files([paths[0].clone()]);
-        let id = queue.add_link("https://www.youtube.com/playlist?list=PL").unwrap();
+        let id = queue
+            .add_link("https://www.youtube.com/playlist?list=PL")
+            .unwrap();
         queue.add_files([paths[1].clone()]);
         assert!(queue.is_resolving());
         let added = queue.resolve(
@@ -708,7 +748,11 @@ mod tests {
             .start(WhisperModel::LargeV3Turbo, TranscriptionLanguage::SPANISH)
             .unwrap();
         assert_eq!(request.items.len(), 3);
-        assert!(queue.start(WhisperModel::LargeV3, TranscriptionLanguage::DETECT).is_none());
+        assert!(
+            queue
+                .start(WhisperModel::LargeV3, TranscriptionLanguage::DETECT)
+                .is_none()
+        );
         let [a, b, c] = [0, 1, 2].map(|index| queue.items()[index].id);
 
         queue.apply(QueueEvent::Item(0, JobEvent::Stage(Stage::Transcribing)));
@@ -722,14 +766,20 @@ mod tests {
         assert_eq!(queue.active().map(|item| item.id), Some(a));
         queue.skip(c);
         assert_eq!(queue.item(c).unwrap().state, State::Skipped);
-        let summary = queue.summary().unwrap();
+        let summary = queue.summary(0.05).unwrap();
         assert_eq!((summary.total, summary.skipped), (3, 1));
         assert!((summary.progress - (0.7 + 1.) / 3.).abs() < 1e-6);
         assert_eq!(summary.remaining_seconds, None);
 
-        queue.apply(QueueEvent::Item(0, JobEvent::Finished(Ok(PathBuf::from("a.txt")))));
+        queue.apply(QueueEvent::Item(
+            0,
+            JobEvent::Finished(Ok(PathBuf::from("a.txt"))),
+        ));
         queue.apply(QueueEvent::Item(1, JobEvent::Stage(Stage::Failed)));
-        queue.apply(QueueEvent::Item(1, JobEvent::Finished(Err("exec failed".to_owned()))));
+        queue.apply(QueueEvent::Item(
+            1,
+            JobEvent::Finished(Err("exec failed".to_owned())),
+        ));
         queue.apply(QueueEvent::Item(2, JobEvent::Cancelled));
         queue.apply(QueueEvent::Runtime(JobEvent::Stage(Stage::CleaningUp)));
         assert!(queue.is_releasing());
@@ -739,24 +789,67 @@ mod tests {
         queue.apply(QueueEvent::Finished);
 
         assert!(!queue.is_running());
-        assert_eq!(queue.item(a).unwrap().state, State::Done(PathBuf::from("a.txt")));
+        assert_eq!(
+            queue.item(a).unwrap().state,
+            State::Done(PathBuf::from("a.txt"))
+        );
         assert_eq!(
             queue.item(b).unwrap().state,
             State::Failed("exec failed".to_owned())
         );
-        let summary = queue.summary().unwrap();
+        let summary = queue.summary(0.05).unwrap();
         assert_eq!(
-            (summary.done, summary.failed, summary.skipped, summary.progress),
+            (
+                summary.done,
+                summary.failed,
+                summary.skipped,
+                summary.progress
+            ),
             (1, 1, 1, 1.)
         );
         assert_eq!(queue.runtime_warning.as_deref(), Some("stop failed"));
-        assert!(queue.activity.iter().any(|line| line == "b.mp3: exec failed"));
+        assert!(
+            queue
+                .activity
+                .iter()
+                .any(|line| line == "b.mp3: exec failed")
+        );
 
-        queue.retry(b);
+        assert!(queue.has_failed_items());
+        queue.retry_failed();
+        assert!(!queue.has_failed_items());
         assert_eq!(queue.ready().count(), 1);
         queue.clear_finished();
         assert_eq!(queue.items().len(), 1);
-        assert_eq!(queue.summary(), None);
+        assert_eq!(queue.summary(0.05), None);
+    }
+
+    #[test]
+    fn link_durations_estimate_the_time_left_before_upload() {
+        let mut queue = Queue::default();
+        let id = queue
+            .add_link("https://www.youtube.com/playlist?list=PL")
+            .unwrap();
+        queue.resolve(
+            id,
+            Ok(ResolvedLink {
+                entries: vec![link("https://v/1", "One"), link("https://v/2", "Two")],
+                playlist: None,
+                belongs_to_playlist: false,
+            }),
+        );
+        queue
+            .start(WhisperModel::LargeV3Turbo, TranscriptionLanguage::SPANISH)
+            .unwrap();
+        queue.apply(QueueEvent::Item(
+            0,
+            JobEvent::Estimate(TimeEstimate {
+                media_seconds: 60.,
+                processing_seconds: 10.,
+            }),
+        ));
+        // 10 s measured for the first, 60 s × 0.05 known for the second.
+        assert_eq!(queue.summary(0.05).unwrap().remaining_seconds, Some(13.));
     }
 
     #[test]

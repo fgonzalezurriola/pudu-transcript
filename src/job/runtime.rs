@@ -301,11 +301,7 @@ fn run_pipeline(
         .input
         .extension()
         .and_then(|extension| extension.to_str())
-        .filter(|extension| {
-            extension
-                .chars()
-                .all(|ch| ch.is_ascii_alphanumeric())
-        })
+        .filter(|extension| extension.chars().all(|ch| ch.is_ascii_alphanumeric()))
         .unwrap_or("media");
     let remote_input = &format!("/content/pudu-transcript_input-{index}.{extension}");
     let remote_output = &format!("/content/pudu-transcript_transcript-{index}.txt");

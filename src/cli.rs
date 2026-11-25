@@ -283,7 +283,10 @@ fn transcribe(arguments: &TranscribeArgs) -> ExitCode {
         }
     }
     let mut required = vec![Sidecar::Colab];
-    if sources.iter().any(|source| matches!(source, JobSource::Url(_))) {
+    if sources
+        .iter()
+        .any(|source| matches!(source, JobSource::Url(_)))
+    {
         required.push(Sidecar::YtDlp);
     }
     if let Some(missing) = required.into_iter().find(|sidecar| !sidecar.is_available()) {
@@ -361,7 +364,11 @@ fn expand_links(
                 );
             }
         }
-        expanded.extend(link.entries.into_iter().map(|entry| JobSource::Url(entry.url)));
+        expanded.extend(
+            link.entries
+                .into_iter()
+                .map(|entry| JobSource::Url(entry.url)),
+        );
     }
     Ok(expanded)
 }
@@ -408,7 +415,12 @@ fn transcribe_queue(
                     print_json(&value);
                 }
             } else {
-                if matches!(event, JobEvent::Stage(Stage::DownloadingSource | Stage::Allocating | Stage::Uploading)) {
+                if matches!(
+                    event,
+                    JobEvent::Stage(
+                        Stage::DownloadingSource | Stage::Allocating | Stage::Uploading
+                    )
+                ) {
                     eprintln!("[{}/{total}]", index + 1);
                 }
                 print_event(&event);
@@ -425,7 +437,12 @@ fn transcribe_queue(
         }
         QueueEvent::Finished => {}
     });
-    let count = |wanted: u8| outcomes.iter().filter(|code| **code == Some(wanted)).count();
+    let count = |wanted: u8| {
+        outcomes
+            .iter()
+            .filter(|code| **code == Some(wanted))
+            .count()
+    };
     let (complete, cancelled) = (count(0), count(CANCELLED));
     let failed = total - complete - cancelled;
     if json {
@@ -436,7 +453,9 @@ fn transcribe_queue(
             "cancelled": cancelled,
         }));
     } else {
-        eprintln!("{complete} of {total} transcripts saved, {failed} failed, {cancelled} cancelled.");
+        eprintln!(
+            "{complete} of {total} transcripts saved, {failed} failed, {cancelled} cancelled."
+        );
     }
     ExitCode::from(if cancellation.is_requested() {
         CANCELLED
@@ -786,8 +805,8 @@ mod tests {
         assert!(cli.command.is_none() && !cli.skill && cli.files.is_empty());
 
         let file = tempfile::NamedTempFile::new().unwrap();
-        let cli = Cli::try_parse_from(["pudu-transcript".as_ref(), file.path().as_os_str()])
-            .unwrap();
+        let cli =
+            Cli::try_parse_from(["pudu-transcript".as_ref(), file.path().as_os_str()]).unwrap();
         assert!(cli.command.is_none());
         assert_eq!(desktop_files(cli.files).unwrap(), [file.path()]);
         let typo = Cli::try_parse_from(["pudu-transcript", "transcibe"]).unwrap();

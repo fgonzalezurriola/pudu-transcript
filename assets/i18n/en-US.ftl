@@ -125,6 +125,7 @@ q-state-done = Done
 q-state-failed = Failed
 q-open = Open
 q-show-in-folder = Show in folder
+q-retry-failed = Retry failed
 q-retry = Retry
 q-skip = Skip
 q-remove = Remove

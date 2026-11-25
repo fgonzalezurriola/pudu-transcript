@@ -82,23 +82,12 @@ def scenario_queue(display, binary, work, out, args):
         wait_for(display, lambda: "colab stop" in (work / "calls").read_text(), seconds=120)
         sleep(0.5)
         shot(display, out, "finished")
-
-
-def scenario_keys(display, binary, work, out, args):
-    with display.launch(binary, work) as (app, _):
-        sleep(1.2)
-        key(display, "-M", "ctrl", "-k", "l", "-m", "ctrl")
-        sleep(0.3)
-        key(display, "-s", "200", "-d", "10", "https://a.test/x")
-        key(display, "-k", "Return")
-        sleep(0.2)
-        shot(display, out, "keys-return")
-        key(display, "-M", "ctrl", "-k", "Return", "-m", "ctrl")
-        sleep(0.5)
-        shot(display, out, "keys-ctrl-return")
-        key(display, "-M", "ctrl", "-k", "KP_Enter", "-m", "ctrl")
-        sleep(0.5)
-        shot(display, out, "keys-ctrl-kp-enter")
+        # Hover the third row to reveal its secondary actions. The virtual
+        # pointer maps its coordinates onto a 1280x900 extent.
+        width, height = (int(value) for value in args.size.split("x"))
+        display.mouse("m", (700 * 1280 // width, 330 * 900 // height))
+        sleep(0.4)
+        shot(display, out, "finished-hover")
 
 
 def scenario_failures(display, binary, work, out, args):
@@ -125,7 +114,31 @@ def scenario_failures(display, binary, work, out, args):
         shot(display, out, f"failures-finished{suffix}")
 
 
-SCENARIOS = {"failures": scenario_failures, "empty": scenario_empty, "queue": scenario_queue, "keys": scenario_keys}
+def scenario_paste(display, binary, work, out, args):
+    """Ctrl+V outside the links box queues copied files and links."""
+    import subprocess
+    work.mkdir()
+    files = media(work, "copiado desde el gestor.mp3")
+    def copy(text):
+        subprocess.Popen(["wl-copy"], env=display.env, stdin=subprocess.PIPE).communicate(text.encode())
+        sleep(0.3)
+    with display.launch(binary, work) as (app, _):
+        sleep(1.2)
+        copy("file://" + files[0].replace(" ", "%20") + "\n")
+        key(display, "-M", "ctrl", "-k", "v", "-m", "ctrl")
+        sleep(0.5)
+        copy("Mira esto: https://www.youtube.com/watch?v=pegado y también https://www.youtube.com/playlist?list=PLmock")
+        key(display, "-M", "ctrl", "-k", "v", "-m", "ctrl")
+        sleep(1.5)
+        shot(display, out, "paste")
+
+
+SCENARIOS = {
+    "empty": scenario_empty,
+    "queue": scenario_queue,
+    "failures": scenario_failures,
+    "paste": scenario_paste,
+}
 
 
 def main():

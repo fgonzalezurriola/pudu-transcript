@@ -1,16 +1,51 @@
 # Pudu Transcript with GPUI
 
-This desktop prototype is on `experiment/gpui`, based on `7920855`. It uses Zed's GPUI 0.2.2 and GPUI Component 0.5.1. The latter supplies the URL input, language selector and window controls. The Rust job runner, CLI, localization, model and language options, file picker, and job status reducer are shared with Dioxus.
+The GPUI desktop app is on `experiment/gpui`, based on `7920855`. It uses Zed's GPUI 0.2.2 and GPUI Component 0.5.1, which supplies the links box, language selector, buttons and window controls. The job runner, CLI, localization, and language options are shared with Dioxus under `src/`.
 
 ```sh
 cargo run --release --locked --manifest-path experiments/gpui/Cargo.toml
+cargo run --release --locked --manifest-path experiments/gpui/Cargo.toml -- ~/audio/*.m4a
 ```
 
-Dioxus runs with `cargo run --release --locked` at the repository root. The separate manifests let Cargo resolve the frontends independently. GPUI 0.2.2 pins `cocoa` to 0.26.0, while Dioxus's dependency tree requires 0.26.1. Keep the experiment's lockfile when building. The `xattr` version used by GPUI's dependency tree also needs the older `libc` in this lockfile.
+Files passed on the command line start in the queue. Dioxus runs with `cargo run --release --locked` at the repository root. The separate manifests let Cargo resolve the frontends independently. GPUI 0.2.2 pins `cocoa` to 0.26.0, while Dioxus's dependency tree requires 0.26.1. Keep the experiment's lockfile when building. The `xattr` version used by GPUI's dependency tree also needs the older `libc` in this lockfile.
+
+## The queue
+
+Everything added to the queue is transcribed on **one** Colab runtime. The runner allocates the T4 and installs Whisper once, keeps the loaded model in the Colab kernel, and downloads the next link while the current source transcribes. Each source still gets its own `.txt` and its own outcome. A failed source does not stop the others.
+
+- **Files**: drop files or a folder anywhere on the window, choose several with Ctrl+O, or paste copied files with Ctrl+V.
+- **Links**: paste one or more links in the Links tab, one per line, and press Ctrl+Enter. Ctrl+V outside the box adds the links in the copied text. yt-dlp reads each link first, so the queue shows titles and durations. A playlist link adds its first 200 videos. A YouTube watch link with `list=` adds that one video, with a button to add the whole playlist.
+- **During a run**: skip any waiting or active item, cancel everything, and keep adding items for the next run. The window title shows `done/total`. The time left uses measured estimates and, for links, their known durations.
+- **Afterwards**: open each transcript or its folder, retry failed items one by one or all at once, and clear finished items. Errors hide the sidecar command line; the item's details keep the full log. A runtime warning offers to copy the command it asks you to run.
+- The window follows the system's light or dark appearance. `PUDU_TRANSCRIPT_THEME=light` or `dark` forces one. English and Spanish switch from the title bar. Below 860 px the panels stack.
+
+The CLI shares the runner. `pudu-transcript transcribe a.mp3 b.m4a URL…` queues several sources, and `--playlist` expands playlist links. Without `--playlist`, a playlist link exits with code 2 and reports its size.
 
 ## Results
 
 Ryzen 5 4600H, integrated Radeon Renoir, Mesa 26.3.1, CachyOS x86-64, Sway 1.12 Headless at 60 Hz, Rust 1.97.0. Dioxus 0.7.9 used WebKitGTK 2.54.3. Both desktop clients opened the same AMD render node.
+
+### Queue interface
+
+The queue interface was measured against the same Dioxus build in 20 launches and 400 switches between the Files and Links tabs per frontend. Its numbers match the single-job prototype below: the extra panels cost nothing measurable. Drawing the mascot from the 6 KB `favicon.svg` instead of decoding the 1254 px `logo.png` lowered idle PSS from the prototype's 58.7 MiB to 54.8 MiB.
+
+| Metric | Dioxus | GPUI queue | GPUI delta |
+| --- | ---: | ---: | ---: |
+| Visible startup, median | 751 ms | 320 ms | −57% |
+| Visible startup, p95 | 790 ms | 345 ms | −56% |
+| Idle app PSS, median | 346.7 MiB | 54.8 MiB | −84% |
+| Source switch, median | 58 ms | 29 ms | −50% |
+| Source switch, p95 | 70 ms | 37 ms | −47% |
+| Idle CPU, median | 11.9% | 1.0% | −10.9 pp |
+| CPU at 10 source switches/s, median | 40.0% | 5.0% | −35.0 pp |
+| Release executable | 9.59 MiB | 39.07 MiB | 4.07× |
+| Release executable, stripped | 7.05 MiB | 28.48 MiB | 4.04× |
+
+[Raw data](benchmark-queue.json). Startup is measured to the empty queue's heading and the selected Files tab.
+
+### Single-job prototype
+
+The first GPUI version had the same single-job layout as Dioxus.
 
 | Metric | Dioxus | GPUI | GPUI delta |
 | --- | ---: | ---: | ---: |
@@ -52,21 +87,31 @@ python experiments/gpui/benchmark.py target/release/pudu-transcript \
   --output target/benchmark-results.json
 ```
 
-Use the renderer node and ICD file for your GPU. `--sway` accepts a path to the compositor executable. `--artifacts` takes a new directory and keeps logs and screenshots. Run with `--smoke-only` for the scripted transcription checks. Add `--sidecar-dir path/to/libexec` to include real version checks in startup timing.
+Use the renderer node and ICD file for your GPU. `--sway` accepts a path to the compositor executable. `--artifacts` takes a new directory and keeps logs and screenshots. Run with `--smoke-only` for the Dioxus transcription checks; `ui_review.py` drives the GPUI queue. Add `--sidecar-dir path/to/libexec` to include real version checks in startup timing. Pass `--baseline-layout "GPUI prototype"` to compare against a build of commit `a573218`.
 
 The script starts a private Sway headless session at 1280×900 and centers each app in an 1100×780 window. It discards two warmups per frontend, alternates which frontend runs first, and starts a new process with a temporary home for each sample. This is a warm filesystem-cache test. Loopback stays available for Dioxus's HTTP and WebSocket transport. The benchmark's proxy rejects the remote Google Fonts request immediately. The launch and usage tests use mock sidecars so local credentials, Colab, and the network are outside the measurement.
 
 - Startup measures process launch to visible mascot and selected source tab, using screenshots of the composited output.
 - Memory is PSS for the main process and its descendants, including Dioxus's WebKit processes. It does not count compositor or GPU memory.
-- Source switching drives 20 real pointer clicks at 10 Hz between Local File and Video Link after the app settles. Latency is measured from dispatch until the captured content matches the target state. The compositor refresh, screenshot overhead and the UI's transitions contribute to the result.
+- Source switching drives 20 real pointer clicks at 10 Hz between Local File and Video Link, or GPUI's Files and Links tabs, after the app settles. Latency is measured from dispatch until the captured content matches the target state. The compositor refresh, screenshot overhead and the UI's transitions contribute to the result.
 - CPU is process-tree CPU time divided by elapsed time, as a percentage of one logical core. Idle CPU is sampled over two seconds before the interactions.
 - Executable sizes are measured with and without `strip --strip-all`. Dioxus loads GTK and WebKitGTK from the system.
 
 ## Functional checks
 
-Both release suites passed 30 Rust tests, and `languages --json` produced identical output. The desktop checks drove the real job runner through a URL transcription with offline sidecars, opened the published transcript, and cancelled a running job. GPUI waited for cleanup before exiting on window close and kept the window visible with instructions when the fixture reported a cleanup failure. In the same Sway session, Dioxus hid the window during cleanup, stayed running three seconds after successful cleanup, and kept the window hidden when cleanup failed.
+The GPUI suite has 47 Rust tests and the Dioxus suite 38; both include the shared job runner. Fakes cover the queue runner: one allocation and one release for several sources, preparing the next source during a transcription, a failed source that does not stop the queue, a runtime failure that fails every unfinished source, skipping one source, and cancelling the queue. A fake `colab` script runs a two-source queue through the real Colab adapter and checks for one `new`, one `install`, two `upload` and one `stop`. The desktop queue's state has its own tests, as do link resolution and the CLI arguments.
 
-Validation was on Linux Wayland with the URL input. The native file chooser, Windows and macOS packages, and a live Colab transcription remain unverified.
+`ui_review.py` starts a private Sway session with the mock sidecars, drives the release build with the keyboard, and saves screenshots. Its scenarios cover the empty window, files passed on the command line, typed links and a playlist, a full run, Spanish with a failed upload, an unreadable link and a runtime that cannot be released, Ctrl+V of a copied file and of text with links, and the stacked layout in light mode.
+
+```sh
+python experiments/gpui/ui_review.py experiments/gpui/target/release/pudu-transcript-gpui \
+  target/ui-shots empty queue failures paste --size 1040x720 \
+  --drm /dev/dri/renderD129 --gpu-driver /usr/share/vulkan/icd.d/radeon_icd.json
+```
+
+Two live two-source queues on 2026-11-25 reached Colab but never got a T4. Each ended in `allocating` after about 5 minutes 15 seconds with "Timed out waiting for Colab to confirm a T4 runtime". The queue gave both sources that error, made one named stop attempt, and warned the person to inspect active sessions. After the second run Colab assigned an unnamed T4 late; it was released by hand, as described in [`.scratch/colab-gpu-allocation/issues/02-late-assignment-leaves-an-unnamed-runtime.md`](../../.scratch/colab-gpu-allocation/issues/02-late-assignment-leaves-an-unnamed-runtime.md). A live transcription on a shared runtime is therefore still unverified: reusing the model in the kernel, restarting the kernel and the per-source remote names are covered only by the fake `colab`.
+
+Dropping files from a real file manager, the native file chooser, and the macOS package remain unverified. `cargo xwin check --target x86_64-pc-windows-msvc` passes for the GPUI crate in the debug profile. The release profile needs `fxc.exe` to compile GPUI's DirectX shaders, so no Windows binary was built or run.
 
 ## Size-optimized GPUI build
 

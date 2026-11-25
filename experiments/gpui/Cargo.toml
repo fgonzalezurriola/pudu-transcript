@@ -23,6 +23,14 @@ tempfile = "3.27.0"
 [lints.rust]
 unsafe_code = "forbid"
 
+# The same lints as the Dioxus crate.
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+dbg_macro = "warn"
+todo = "warn"
+unimplemented = "warn"
+
 # Keep the benchmark's original release profile available for comparison.
 [profile.release-small]
 inherits = "release"
