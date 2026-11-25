@@ -87,15 +87,26 @@ impl JobStatus {
     }
 }
 
+const MEDIA_FILTER: [&str; 11] = [
+    "mp3", "wav", "m4a", "aac", "ogg", "flac", "opus", "mp4", "mkv", "mov", "webm",
+];
+
 pub fn pick_media() -> Option<PathBuf> {
     rfd::FileDialog::new()
-        .add_filter(
-            "Media",
-            &[
-                "mp3", "wav", "m4a", "aac", "ogg", "flac", "opus", "mp4", "mkv", "mov", "webm",
-            ],
-        )
+        .add_filter("Media", &MEDIA_FILTER)
         .pick_file()
+}
+
+/// Choose any number of media files. An "All files" filter keeps other
+/// formats that ffmpeg can read within reach.
+#[allow(dead_code, reason = "Only the GPUI frontend queues several files")]
+pub fn pick_media_files(title: &str) -> Vec<PathBuf> {
+    rfd::FileDialog::new()
+        .set_title(title)
+        .add_filter("Media", &MEDIA_FILTER)
+        .add_filter("All files", &["*"])
+        .pick_files()
+        .unwrap_or_default()
 }
 
 /// Every fixed transcription language, sorted by its name in the UI language.

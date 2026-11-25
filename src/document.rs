@@ -12,7 +12,24 @@ pub fn open(path: &Path) -> Result<(), String> {
     if !path.is_file() {
         return Err(format!("File not found: {}", path.display()));
     }
+    launch(&path)
+}
 
+/// Open the folder that contains a file in the system's file manager.
+#[allow(dead_code, reason = "Only the GPUI frontend shows transcripts in their folder")]
+pub fn reveal(path: &Path) -> Result<(), String> {
+    #[cfg(windows)]
+    let path = std::path::absolute(path).map_err(|error| error.to_string())?;
+    #[cfg(not(windows))]
+    let path = path.canonicalize().map_err(|error| error.to_string())?;
+    let folder = path
+        .parent()
+        .filter(|folder| folder.is_dir())
+        .ok_or_else(|| format!("Folder not found for {}", path.display()))?;
+    launch(folder)
+}
+
+fn launch(path: &Path) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     let mut command = {
         let mut command = Command::new("powershell.exe");
@@ -22,19 +39,19 @@ pub fn open(path: &Path) -> Result<(), String> {
             "-Command",
             "Start-Process -FilePath $env:PUDU_TRANSCRIPT_DOCUMENT -ErrorAction Stop",
         ]);
-        command.env("PUDU_TRANSCRIPT_DOCUMENT", &path);
+        command.env("PUDU_TRANSCRIPT_DOCUMENT", path);
         command
     };
     #[cfg(target_os = "macos")]
     let mut command = {
         let mut command = Command::new("open");
-        command.arg(&path);
+        command.arg(path);
         command
     };
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     let mut command = {
         let mut command = Command::new("xdg-open");
-        command.arg(&path);
+        command.arg(path);
         command
     };
 

@@ -1,44 +1,103 @@
-use std::path::PathBuf;
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::thread;
 
 use futures_channel::{mpsc, oneshot};
 use futures_util::StreamExt as _;
 use gpui::{
-    Context, Div, Entity, FontWeight, ImageSource, Render, Resource, SharedString, Subscription,
-    Window, div, img, prelude::*, px, relative, rgb,
+    AnyElement, ClipboardItem, Context, Div, HighlightStyle, StyledText, ElementId, Entity, ExternalPaths, FocusHandle, FontWeight, Hsla,
+    MouseButton, SharedString, Subscription, Window, actions, div,
+    prelude::*, px, relative,
 };
 use gpui_component::{
-    Disableable, IndexPath, Sizable, StyledExt, TitleBar,
+    Disableable, Icon, IconNamed, IndexPath, Sizable, StyledExt, TitleBar,
     button::{Button, ButtonVariants},
-    input::{Input, InputState},
+    input::{Input, InputEvent, InputState},
     select::{SearchableVec, Select, SelectItem, SelectState},
+    spinner::Spinner,
 };
 
-use crate::desktop::{
-    JobStatus, SourceMode, format_media, input_name, language_options, pick_media, pipeline_note,
-    ui_stage_label,
-};
+use crate::desktop::{language_options, pick_media_files, ui_stage_label};
 use crate::i18n::{Language, text};
 use crate::job::{
-    self, Cancellation, Capabilities, JobRequest, JobSource, Stage, TranscriptionLanguage,
+    self, Cancellation, Capabilities, PLAYLIST_LIMIT, QueueEvent, Stage, TranscriptionLanguage,
     WhisperModel,
 };
+use crate::queue::{Item, ItemId, Media, Queue, State, file_name, links_in};
+use crate::theme::{self, Palette};
 
-const BACKGROUND: u32 = 0x0a0a0a;
-const CARD: u32 = 0x151515;
-const BORDER: u32 = 0x303030;
-const TEXT: u32 = 0xe8e8e8;
-const MUTED: u32 = 0xa5a5a5;
-const ERROR: u32 = 0xf3a6a6;
-const STAGES: [Stage; 7] = [
-    Stage::DownloadingSource,
-    Stage::Allocating,
-    Stage::Uploading,
-    Stage::Installing,
-    Stage::Transcribing,
-    Stage::Downloading,
-    Stage::CleaningUp,
-];
+actions!(pudu, [ChooseFiles, FocusLinks, Start]);
+
+/// Below this width the two panels stack.
+const WIDE_LAYOUT: f32 = 860.;
+const RESOLVERS: usize = 4;
+const ACTIVITY_LINES: usize = 60;
+const SHORTCUT: &str = if cfg!(target_os = "macos") {
+    "⌘↩"
+} else {
+    "Ctrl+Enter"
+};
+
+#[derive(Clone, Copy)]
+pub enum Glyph {
+    Upload,
+    Music,
+    Film,
+    Link,
+    ListVideo,
+    Lock,
+    Retry,
+    Skip,
+    Clock,
+    FileText,
+    Zap,
+    Target,
+    Plus,
+    Close,
+    FolderOpen,
+    CircleCheck,
+    CircleX,
+    CircleDashed,
+    Alert,
+    ChevronDown,
+    ChevronRight,
+    Globe,
+    Trash,
+    Copy,
+}
+
+impl IconNamed for Glyph {
+    fn path(self) -> SharedString {
+        let name = match self {
+            Self::Upload => "upload",
+            Self::Music => "music",
+            Self::Film => "film",
+            Self::Link => "link",
+            Self::ListVideo => "list-video",
+            Self::Lock => "lock",
+            Self::Retry => "rotate-ccw",
+            Self::Skip => "skip-forward",
+            Self::Clock => "clock",
+            Self::FileText => "file-text",
+            Self::Zap => "zap",
+            Self::Target => "target",
+            Self::Plus => "plus",
+            Self::Close => "x",
+            Self::FolderOpen => "folder-open",
+            Self::CircleCheck => "circle-check",
+            Self::CircleX => "circle-x",
+            Self::CircleDashed => "circle-dashed",
+            Self::Alert => "triangle-alert",
+            Self::ChevronDown => "chevron-down",
+            Self::ChevronRight => "chevron-right",
+            Self::Globe => "globe",
+            Self::Trash => "trash",
+            Self::Copy => "copy",
+        };
+        format!("pudu/icons/{name}.svg").into()
+    }
+}
 
 #[derive(Clone)]
 struct SpokenLanguage(TranscriptionLanguage, &'static str);
@@ -68,31 +127,40 @@ fn spoken_languages(language: Language) -> Vec<SpokenLanguage> {
     .collect()
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tab {
+    Files,
+    Links,
+}
+
 pub struct Pudu {
     language: Language,
-    input: Option<PathBuf>,
-    url: Entity<InputState>,
+    tab: Tab,
+    links: Entity<InputState>,
     spoken: Entity<SelectState<SearchableVec<SpokenLanguage>>>,
-    source: SourceMode,
     model: WhisperModel,
-    job: JobStatus,
-    cancellation: Cancellation,
+    queue: Queue,
     capabilities: Capabilities,
-    choosing_file: bool,
+    focus: FocusHandle,
+    choosing_files: bool,
     close_when_done: bool,
-    details_open: bool,
-    settings_open: bool,
+    expanded: HashSet<ItemId>,
+    activity_open: bool,
+    notice: Option<String>,
     setup_open: bool,
     setup_running: bool,
     setup_message: Option<Result<(), String>>,
-    _url_observer: Subscription,
+    _subscriptions: Vec<Subscription>,
 }
 
 impl Pudu {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(files: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let language = Language::from_system();
-        let url =
-            cx.new(|cx| InputState::new(window, cx).placeholder("https://youtube.com/watch?v=…"));
+        let links = cx.new(|cx| {
+            InputState::new(window, cx)
+                .auto_grow(3, 8)
+                .placeholder(text(language, "q-links-placeholder"))
+        });
         let options = spoken_languages(language);
         let selected = options
             .iter()
@@ -106,35 +174,48 @@ impl Pudu {
             )
             .searchable(true)
         });
-
+        let subscriptions = vec![
+            cx.subscribe_in(&links, window, |view, _, event, window, cx| match event {
+                InputEvent::PressEnter { secondary: true } => view.add_links(window, cx),
+                InputEvent::Change => cx.notify(),
+                _ => {}
+            }),
+            cx.observe_window_appearance(window, |_, window, cx| theme::sync(window, cx)),
+        ];
+        let focus = cx.focus_handle();
+        window.focus(&focus);
+        let mut queue = Queue::default();
+        queue.add_files(files);
         Self {
             language,
-            input: None,
-            _url_observer: cx.observe(&url, |_, _, cx| cx.notify()),
-            url,
+            tab: Tab::Files,
+            links,
             spoken,
-            source: SourceMode::Local,
             model: WhisperModel::LargeV3Turbo,
-            job: JobStatus::ready(language),
-            cancellation: Cancellation::default(),
+            queue,
             capabilities: job::capabilities(),
-            choosing_file: false,
+            focus,
+            choosing_files: false,
             close_when_done: false,
-            details_open: false,
-            settings_open: false,
+            expanded: HashSet::new(),
+            activity_open: false,
+            notice: None,
             setup_open: false,
             setup_running: false,
             setup_message: None,
+            _subscriptions: subscriptions,
         }
     }
 
-    fn text(&self, key: &'static str) -> &'static str {
+    fn t(&self, key: &'static str) -> &'static str {
         text(self.language, key)
     }
 
     fn set_language(&mut self, language: Language, window: &mut Window, cx: &mut Context<Self>) {
+        if self.language == language {
+            return;
+        }
         self.language = language;
-        self.settings_open = false;
         self.spoken.update(cx, |spoken, cx| {
             let selected = spoken
                 .selected_value()
@@ -143,88 +224,208 @@ impl Pudu {
             spoken.set_items(SearchableVec::new(spoken_languages(language)), window, cx);
             spoken.set_selected_value(&selected, window, cx);
         });
+        self.links.update(cx, |links, cx| {
+            links.set_placeholder(text(language, "q-links-placeholder"), window, cx);
+        });
+        self.notice = None;
         cx.notify();
     }
 
-    fn source(&self, cx: &Context<Self>) -> Option<JobSource> {
-        match self.source {
-            SourceMode::Local => self.input.clone().map(JobSource::Local),
-            SourceMode::Url if self.capabilities.yt_dlp => {
-                let url = self.url.read(cx).value();
-                (url.starts_with("https://") || url.starts_with("http://"))
-                    .then(|| JobSource::Url(url.to_string()))
-            }
-            SourceMode::Url => None,
+    fn set_tab(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) {
+        self.tab = tab;
+        self.notice = None;
+        if tab == Tab::Links {
+            self.links.update(cx, |links, cx| links.focus(window, cx));
         }
+        cx.notify();
     }
 
-    fn choose_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.choosing_file = true;
+    fn add_files(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        let added = self.queue.add_files(paths);
+        self.notice = None;
+        if added > 0 {
+            self.tab = Tab::Files;
+        }
+        cx.notify();
+    }
+
+    fn choose_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.choosing_files {
+            return;
+        }
+        self.choosing_files = true;
         cx.notify();
         let (sender, receiver) = oneshot::channel();
+        let title = self.t("q-choose-files").trim_end_matches('…').to_owned();
         thread::spawn(move || {
-            let _ = sender.send(pick_media());
+            let _ = sender.send(pick_media_files(&title));
         });
         cx.spawn_in(window, async move |view, cx| {
-            let result = receiver.await;
+            let files = receiver.await.unwrap_or_default();
             let _ = view.update_in(cx, |view, _, cx| {
-                view.choosing_file = false;
-                if let Ok(Some(path)) = result {
-                    view.input = Some(path);
-                }
-                cx.notify();
+                view.choosing_files = false;
+                view.add_files(files, cx);
             });
         })
         .detach();
     }
 
-    fn start_job(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(source) = self.source(cx) else {
-            return;
-        };
-        if self.job.running || self.setup_running || !self.capabilities.colab {
+    /// Queue the links typed in the links box, or start when it is empty.
+    fn add_links(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let typed = self.links.read(cx).value().to_string();
+        if typed.trim().is_empty() {
+            self.start(window, cx);
             return;
         }
-        let request = JobRequest {
-            source,
-            model: self.model,
-            language: self
-                .spoken
-                .read(cx)
-                .selected_value()
-                .copied()
-                .unwrap_or(TranscriptionLanguage::SPANISH),
-        };
-        self.cancellation = Cancellation::default();
-        let cancellation = self.cancellation.clone();
-        self.job.begin(self.language);
-        self.details_open = false;
+        if !self.capabilities.yt_dlp {
+            self.notice = Some(self.t("q-links-unavailable").to_owned());
+            cx.notify();
+            return;
+        }
+        let (links, ignored) = links_in(&typed);
+        let jobs: Vec<_> = links
+            .into_iter()
+            .filter_map(|url| self.queue.add_link(&url).map(|id| (id, url, false)))
+            .collect();
+        self.notice = (ignored > 0).then(|| self.t("q-ignored-text").to_owned());
+        if jobs.is_empty() && ignored > 0 {
+            cx.notify();
+            return;
+        }
+        self.links
+            .update(cx, |links, cx| links.set_value("", window, cx));
+        self.resolve(jobs, window, cx);
         cx.notify();
+    }
 
+    /// Read link metadata on a few background threads.
+    fn resolve(
+        &mut self,
+        jobs: Vec<(ItemId, String, bool)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if jobs.is_empty() {
+            return;
+        }
+        let workers = jobs.len().min(RESOLVERS);
+        let pending = Arc::new(Mutex::new(jobs.into_iter()));
+        let (sender, mut receiver) = mpsc::unbounded();
+        for _ in 0..workers {
+            let pending = Arc::clone(&pending);
+            let sender = sender.clone();
+            thread::spawn(move || {
+                loop {
+                    let next = pending
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .next();
+                    let Some((id, url, whole)) = next else {
+                        break;
+                    };
+                    let result = job::resolve_link(&url, whole, &Cancellation::default());
+                    if sender.unbounded_send((id, result)).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+        drop(sender);
+        cx.spawn_in(window, async move |view, cx| {
+            while let Some((id, result)) = receiver.next().await {
+                let truncated = result
+                    .as_ref()
+                    .ok()
+                    .and_then(|link| link.playlist.as_ref())
+                    .is_some_and(|playlist| playlist.total > PLAYLIST_LIMIT);
+                let updated = view.update_in(cx, |view, _, cx| {
+                    view.queue.resolve(id, result);
+                    if truncated {
+                        view.notice = Some(fill(
+                            view.t("q-playlist-limit"),
+                            &[("limit", &PLAYLIST_LIMIT.to_string())],
+                        ));
+                    }
+                    cx.notify();
+                });
+                if updated.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn expand_playlist(&mut self, id: ItemId, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(url) = self.queue.expand_playlist(id) {
+            self.resolve(vec![(id, url, true)], window, cx);
+            cx.notify();
+        }
+    }
+
+    fn spoken_language(&self, cx: &Context<Self>) -> TranscriptionLanguage {
+        self.spoken
+            .read(cx)
+            .selected_value()
+            .copied()
+            .unwrap_or(TranscriptionLanguage::SPANISH)
+    }
+
+    /// Why the queue cannot start, if it cannot.
+    fn start_blocker(&self) -> Option<&'static str> {
+        if self.queue.is_running() {
+            return Some("transcribing");
+        }
+        if self.queue.ready().next().is_none() {
+            return Some(if self.queue.is_resolving() {
+                "q-start-hint-resolving"
+            } else {
+                "q-start-hint-empty"
+            });
+        }
+        if !self.capabilities.colab || self.setup_running {
+            return Some("q-start-hint-setup");
+        }
+        if !self.capabilities.yt_dlp && self.queue.ready().any(|item| item.media.is_link()) {
+            return Some("q-start-hint-links");
+        }
+        if self.queue.is_resolving() {
+            return Some("q-start-hint-resolving");
+        }
+        None
+    }
+
+    fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.start_blocker().is_some() {
+            return;
+        }
+        let language = self.spoken_language(cx);
+        let Some((request, cancellation)) = self.queue.start(self.model, language) else {
+            return;
+        };
+        self.expanded.clear();
+        self.notice = None;
+        cx.notify();
         let (sender, mut receiver) = mpsc::unbounded();
         thread::spawn(move || {
-            job::run(&request, &cancellation, |event| {
+            job::run_queue(&request, &cancellation, |event| {
                 let _ = sender.unbounded_send(event);
             });
         });
         cx.spawn_in(window, async move |view, cx| {
             while let Some(event) = receiver.next().await {
-                if view
-                    .update_in(cx, |view, window, cx| {
-                        view.job.apply(event, view.language);
-                        if view.job.stage == Stage::Failed {
-                            view.details_open = true;
-                        }
-                        if !view.job.running
-                            && std::mem::take(&mut view.close_when_done)
-                            && view.job.cleanup_warning.is_none()
-                        {
-                            window.remove_window();
-                        }
-                        cx.notify();
-                    })
-                    .is_err()
-                {
+                let finished = matches!(event, QueueEvent::Finished);
+                let updated = view.update_in(cx, |view, window, cx| {
+                    view.queue.apply(event);
+                    if finished
+                        && std::mem::take(&mut view.close_when_done)
+                        && view.queue.runtime_warning.is_none()
+                    {
+                        window.remove_window();
+                    }
+                    cx.notify();
+                });
+                if updated.is_err() {
                     break;
                 }
             }
@@ -233,13 +434,12 @@ impl Pudu {
     }
 
     fn cancel(&mut self, cx: &mut Context<Self>) {
-        self.cancellation.cancel();
-        self.job.cancelling = true;
+        self.queue.cancel();
         cx.notify();
     }
 
     pub fn request_close(&mut self, cx: &mut Context<Self>) -> bool {
-        if !self.job.running {
+        if !self.queue.is_running() {
             return true;
         }
         self.close_when_done = true;
@@ -247,24 +447,25 @@ impl Pudu {
         false
     }
 
-    fn open_transcript(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(path) = self.job.transcript.clone() else {
+    fn open(&mut self, id: ItemId, reveal: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(State::Done(path)) = self.queue.item(id).map(|item| item.state.clone()) else {
             return;
         };
-        self.job.open_error = None;
+        self.queue.set_open_error(id, None);
         cx.notify();
         let (sender, receiver) = oneshot::channel();
-        let opened_path = path.clone();
         thread::spawn(move || {
-            let _ = sender.send(crate::document::open(&opened_path));
+            let _ = sender.send(if reveal {
+                crate::document::reveal(&path)
+            } else {
+                crate::document::open(&path)
+            });
         });
         cx.spawn_in(window, async move |view, cx| {
             if let Ok(Err(error)) = receiver.await {
                 let _ = view.update_in(cx, |view, _, cx| {
-                    if view.job.transcript.as_ref() == Some(&path) {
-                        view.job.open_error = Some(error);
-                        cx.notify();
-                    }
+                    view.queue.set_open_error(id, Some(error));
+                    cx.notify();
                 });
             }
         })
@@ -290,7 +491,7 @@ impl Pudu {
                         if capabilities.colab && capabilities.yt_dlp && capabilities.deno {
                             Ok(())
                         } else {
-                            Err(view.text("windows-components-missing").to_owned())
+                            Err(view.t("windows-components-missing").to_owned())
                         }
                     }));
                 }
@@ -299,433 +500,1467 @@ impl Pudu {
         })
         .detach();
     }
-
-    fn form(&self, cx: &Context<Self>) -> Div {
-        let busy = self.job.running;
-        let can_start =
-            !busy && !self.setup_running && self.capabilities.colab && self.source(cx).is_some();
-        let source_ready = self.source == SourceMode::Local || self.capabilities.yt_dlp;
-        let submit_label = if busy {
-            "transcribing"
-        } else if !self.capabilities.colab || !source_ready {
-            "setup-required"
-        } else {
-            "start-transcription"
-        };
-        let source_tabs = [
-            (SourceMode::Local, "local-file", true),
-            (SourceMode::Url, "video-link", self.capabilities.yt_dlp),
-        ];
-        let qualities = [
-            (WhisperModel::LargeV3Turbo, "faster"),
-            (WhisperModel::LargeV3, "more-accurate"),
-        ];
-
-        card()
-            .child(
-                div()
-                    .h_flex()
-                    .gap_2()
-                    .children(source_tabs.map(|(mode, label, available)| {
-                        Button::new(label)
-                            .label(self.text(label))
-                            .flex_1()
-                            .when(mode == self.source, Button::primary)
-                            .disabled(busy || !available)
-                            .on_click(cx.listener(move |view, _, _, cx| {
-                                view.source = mode;
-                                cx.notify();
-                            }))
-                    })),
-            )
-            .map(|form| match self.source {
-                SourceMode::Local => form.child(
-                    Button::new("media")
-                        .h(px(78.))
-                        .w_full()
-                        .disabled(busy || self.choosing_file)
-                        .child(
-                            div()
-                                .v_flex()
-                                .items_center()
-                                .gap_1()
-                                .child(
-                                    div()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .child(input_name(self.input.clone(), self.language)),
-                                )
-                                .child(muted(self.text(if self.input.is_some() {
-                                    "choose-a-different-file"
-                                } else {
-                                    "select-audio-or-video-file"
-                                }))),
-                        )
-                        .on_click(cx.listener(|view, _, window, cx| view.choose_file(window, cx))),
-                ),
-                SourceMode::Url => form.child(
-                    div()
-                        .v_flex()
-                        .gap_2()
-                        .child(Input::new(&self.url).large().disabled(busy))
-                        .child(muted(self.text("paste-link-to-public-video"))),
-                ),
-            })
-            .child(
-                row_label(
-                    self.text("spoken-language"),
-                    self.text("choose-spoken-language"),
-                )
-                .child(
-                    div()
-                        .w(px(160.))
-                        .flex_shrink_0()
-                        .child(Select::new(&self.spoken).disabled(busy)),
-                ),
-            )
-            .child(
-                row_label(
-                    self.text("transcription-quality"),
-                    self.text("choose-faster-or-more-accurate"),
-                )
-                .child(div().h_flex().gap_1().children(qualities.map(
-                    |(model, label)| {
-                        Button::new(label)
-                            .label(self.text(label))
-                            .when(model == self.model, Button::primary)
-                            .disabled(busy)
-                            .on_click(cx.listener(move |view, _, _, cx| {
-                                view.model = model;
-                                cx.notify();
-                            }))
-                    },
-                ))),
-            )
-            .child(
-                Button::new("start")
-                    .w_full()
-                    .large()
-                    .primary()
-                    .label(self.text(submit_label))
-                    .disabled(!can_start)
-                    .on_click(cx.listener(|view, _, window, cx| view.start_job(window, cx))),
-            )
-            .when(cfg!(windows), |form| {
-                form.child(
-                    Button::new("setup")
-                        .label(self.text(if self.setup_running {
-                            "windows-setup-running"
-                        } else {
-                            "windows-setup"
-                        }))
-                        .disabled(self.setup_running || busy)
-                        .on_click(cx.listener(|view, _, window, cx| view.run_setup(window, cx))),
-                )
-                .child(muted(self.text("windows-setup-description")))
-                .when_some(self.setup_message.as_ref(), |form, result| {
-                    form.child(match result {
-                        Ok(()) => muted(self.text("windows-setup-complete")),
-                        Err(message) => {
-                            alert(format!("{} {message}", self.text("windows-setup-failed")))
-                        }
-                    })
-                })
-            })
-            .when(
-                !(self.capabilities.colab && self.capabilities.yt_dlp && self.capabilities.deno),
-                |form| {
-                    form.child(muted(self.text("missing-components")))
-                        .child(
-                            Button::new("setup-details")
-                                .label(self.text("technical-setup-details"))
-                                .on_click(cx.listener(|view, _, _, cx| {
-                                    view.setup_open = !view.setup_open;
-                                    cx.notify();
-                                })),
-                        )
-                        .when(self.setup_open, |form| {
-                            form.child(muted(self.text(if cfg!(windows) {
-                                "setup-instructions-windows"
-                            } else {
-                                "setup-instructions"
-                            })))
-                        })
-                },
-            )
-    }
-
-    fn status(&self, cx: &Context<Self>) -> Div {
-        let stage = self.job.stage;
-        let progress = stage.progress();
-        card()
-            .child(
-                div()
-                    .h_flex()
-                    .justify_between()
-                    .gap_2()
-                    .child(
-                        div()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(ui_stage_label(self.language, stage)),
-                    )
-                    .child(muted(format!("{progress}% {}", self.text("complete")))),
-            )
-            .child(
-                div().h(px(5.)).rounded_full().bg(rgb(BORDER)).child(
-                    div()
-                        .h_full()
-                        .rounded_full()
-                        .bg(rgb(TEXT))
-                        .w(relative(f32::from(progress) / 100.)),
-                ),
-            )
-            .when(self.job.running, |card| {
-                card.child(
-                    Button::new("cancel")
-                        .label(self.text(if self.job.cancelling {
-                            "cancelling"
-                        } else {
-                            "cancel-transcription"
-                        }))
-                        .disabled(self.job.cancelling || stage == Stage::CleaningUp)
-                        .on_click(cx.listener(|view, _, _, cx| view.cancel(cx))),
-                )
-            })
-            .when_some(self.job.cleanup_warning.as_ref(), |card, warning| {
-                card.child(alert(warning.clone()))
-            })
-            .when_some(self.job.transcript.as_ref(), |card, path| {
-                card.child(muted(path.display().to_string())).child(
-                    Button::new("open-transcript")
-                        .primary()
-                        .label(self.text("open-transcript"))
-                        .on_click(
-                            cx.listener(|view, _, window, cx| view.open_transcript(window, cx)),
-                        ),
-                )
-            })
-            .when_some(self.job.open_error.as_ref(), |card, error| {
-                card.child(alert(format!(
-                    "{} {error}",
-                    self.text("open-transcript-failed")
-                )))
-            })
-            .when_some(self.job.error.as_ref(), |card, error| {
-                card.child(alert(error.clone()))
-            })
-            .child(
-                Button::new("details")
-                    .label(self.text("advanced-details"))
-                    .on_click(cx.listener(|view, _, _, cx| {
-                        view.details_open = !view.details_open;
-                        cx.notify();
-                    })),
-            )
-            .when(self.details_open, |card| card.child(self.details()))
-    }
-
-    fn details(&self) -> Div {
-        div()
-            .v_flex()
-            .gap_2()
-            .child(
-                div()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(self.text("progress-details")),
-            )
-            .children(STAGES.into_iter().map(|stage| {
-                let label = ui_stage_label(self.language, stage);
-                div()
-                    .v_flex()
-                    .child(
-                        div()
-                            .text_sm()
-                            .when(stage.progress() <= self.job.stage.progress(), |label| {
-                                label.font_weight(FontWeight::SEMIBOLD)
-                            })
-                            .child(label),
-                    )
-                    .child(muted(pipeline_note(self.language, stage)))
-                    .when(stage == Stage::Transcribing, |step| {
-                        let estimate = self.job.estimate.map_or_else(
-                            || self.text("estimate-after-upload").to_owned(),
-                            |value| {
-                                format!(
-                                    "~{} {} {}",
-                                    job::format_time(value.processing_seconds),
-                                    self.text("estimated"),
-                                    format_media(self.language, value.media_seconds)
-                                )
-                            },
-                        );
-                        step.child(muted(estimate))
-                    })
-            }))
-            .child(
-                div()
-                    .mt_2()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(self.text("activity-log")),
-            )
-            .children(
-                self.job
-                    .logs
-                    .iter()
-                    .rev()
-                    .take(8)
-                    .rev()
-                    .map(|line| muted(line.clone())),
-            )
-    }
 }
 
 impl Render for Pudu {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = Palette::get(cx);
+        let wide = window.viewport_size().width >= px(WIDE_LAYOUT);
+        let body = if wide {
+            div()
+                .flex()
+                .flex_row()
+                .flex_1()
+                .min_h_0()
+                .gap_5()
+                .p_5()
+                .child(
+                    div()
+                        .id("compose")
+                        .w(px(388.))
+                        .flex_shrink_0()
+                        .overflow_y_scroll()
+                        .child(self.compose(cx)),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_w_0()
+                        .child(self.queue_panel(true, cx)),
+                )
+                .into_any_element()
+        } else {
+            div()
+                .id("narrow")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .child(
+                    div()
+                        .v_flex()
+                        .gap_4()
+                        .p_4()
+                        .child(self.compose(cx))
+                        .child(self.queue_panel(false, cx)),
+                )
+                .into_any_element()
+        };
         div()
+            .id("pudu")
+            .track_focus(&self.focus)
+            .key_context("Pudu")
+            .on_action(cx.listener(|view, _: &ChooseFiles, window, cx| {
+                view.choose_files(window, cx);
+            }))
+            .on_action(cx.listener(|view, _: &FocusLinks, window, cx| {
+                view.set_tab(Tab::Links, window, cx);
+            }))
+            .on_action(cx.listener(|view, _: &Start, window, cx| view.start(window, cx)))
+            .on_drop(cx.listener(|view, paths: &ExternalPaths, _, cx| {
+                view.add_files(paths.paths().to_vec(), cx);
+            }))
             .v_flex()
             .size_full()
-            .bg(rgb(BACKGROUND))
-            .text_color(rgb(TEXT))
+            .bg(palette.background)
+            .text_color(palette.text)
+            .child(self.title_bar(cx))
+            .child(body)
+            .child(self.footer(cx))
+    }
+}
+
+impl Pudu {
+    fn title_bar(&self, cx: &mut Context<Self>) -> TitleBar {
+        let palette = Palette::get(cx);
+        TitleBar::new()
             .child(
-                TitleBar::new()
-                    .child(div().text_sm().child(crate::TITLE))
-                    .on_close_window(cx.listener(|view, _, window, cx| {
-                        if view.request_close(cx) {
-                            window.remove_window();
-                        }
-                    })),
+                div()
+                    .h_flex()
+                    .gap_2()
+                    .child(mark().size(px(20.)).text_color(palette.accent))
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(crate::TITLE),
+                    ),
             )
             .child(
                 div()
-                    .id("pudu-scroll")
-                    .flex_1()
-                    .min_h_0()
-                    .w_full()
-                    .overflow_y_scroll()
+                    .id("interface-language")
+                    .mr_2()
+                    .h_flex()
+                    .gap_0p5()
+                    .p_0p5()
+                    .rounded_full()
+                    .border_1()
+                    .border_color(palette.border)
+                    // Keep clicks here from moving the window.
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(
                         div()
+                            .pl_1p5()
+                            .pr_0p5()
+                            .child(icon(Glyph::Globe).size_3p5().text_color(palette.muted)),
+                    )
+                    .children([(Language::English, "EN"), (Language::Spanish, "ES")].map(
+                        |(language, label)| {
+                            let selected = self.language == language;
+                            div()
+                                .id(label)
+                                .px_2()
+                                .py_0p5()
+                                .rounded_full()
+                                .text_xs()
+                                .font_weight(FontWeight::MEDIUM)
+                                .cursor_pointer()
+                                .map(|pill| {
+                                    if selected {
+                                        pill.bg(palette.raised).text_color(palette.text)
+                                    } else {
+                                        pill.text_color(palette.muted)
+                                            .hover(|style| style.text_color(palette.text))
+                                    }
+                                })
+                                .child(label)
+                                .on_click(cx.listener(move |view, _, window, cx| {
+                                    view.set_language(language, window, cx);
+                                }))
+                        },
+                    )),
+            )
+            .on_close_window(cx.listener(|view, _, window, cx| {
+                if view.request_close(cx) {
+                    window.remove_window();
+                }
+            }))
+    }
+
+    fn footer(&self, cx: &Context<Self>) -> Div {
+        let palette = Palette::get(cx);
+        let label = self.t("privacy-notice");
+        let notice = format!("{label}  {}", self.t("privacy-description"));
+        div()
+            .flex_shrink_0()
+            .h_flex()
+            .items_start()
+            .gap_2()
+            .px_5()
+            .py_2p5()
+            .border_t_1()
+            .border_color(palette.border)
+            .text_xs()
+            .text_color(palette.muted)
+            .child(icon(Glyph::Lock).size_3p5().mt(px(1.)))
+            .child(
+                div().flex_1().min_w_0().child(StyledText::new(notice).with_highlights([(
+                    0..label.len(),
+                    HighlightStyle {
+                        color: Some(palette.text),
+                        font_weight: Some(FontWeight::SEMIBOLD),
+                        ..HighlightStyle::default()
+                    },
+                )])),
+            )
+    }
+
+    fn compose(&self, cx: &mut Context<Self>) -> Div {
+        let palette = Palette::get(cx);
+        let running = self.queue.is_running();
+        let blocker = self.start_blocker();
+        let ready = self.queue.ready().count();
+        let start_label = match (running, ready) {
+            (true, _) => self.t("transcribing").to_owned(),
+            (false, 0) => self.t("start-transcription").to_owned(),
+            (false, 1) => self.t("q-start-one").to_owned(),
+            (false, count) => fill(self.t("q-start-many"), &[("count", &count.to_string())]),
+        };
+        let missing =
+            !(self.capabilities.colab && self.capabilities.yt_dlp && self.capabilities.deno);
+
+        card(palette)
+            .gap_3()
+            .p_4()
+            .child(heading(self.t("q-add-media")))
+            .child(self.tabs(cx))
+            .child(match self.tab {
+                Tab::Files => self.dropzone(cx),
+                Tab::Links => self.links_box(cx),
+            })
+            .when_some(self.notice.clone(), |card, notice| {
+                card.child(
+                    div()
+                        .h_flex()
+                        .gap_2()
+                        .text_xs()
+                        .text_color(palette.warning)
+                        .child(icon(Glyph::Alert).size_3p5())
+                        .child(notice),
+                )
+            })
+            .child(div().my_1().h(px(1.)).bg(palette.border))
+            .child(self.options(running, cx))
+            .child(
+                div()
+                    .v_flex()
+                    .gap_2()
+                    .child(
+                        Button::new("start")
+                            .large()
+                            .primary()
+                            .w_full()
+                            .label(start_label)
+                            .loading(running)
+                            .disabled(blocker.is_some())
+                            .tooltip(SHORTCUT)
+                            .on_click(cx.listener(|view, _, window, cx| view.start(window, cx))),
+                    )
+                    .when_some(blocker.filter(|_| !running), |section, key| {
+                        section.child(
+                            div()
+                                .text_xs()
+                                .text_center()
+                                .text_color(palette.muted)
+                                .child(self.t(key)),
+                        )
+                    }),
+            )
+            .when(missing || cfg!(windows), |card| card.child(self.setup(cx)))
+    }
+
+    fn tabs(&self, cx: &mut Context<Self>) -> Div {
+        let palette = Palette::get(cx);
+        div()
+            .h_flex()
+            .p_1()
+            .gap_1()
+            .rounded_lg()
+            .bg(palette.raised)
+            .children(
+                [
+                    (Tab::Files, "q-files", Glyph::Upload),
+                    (Tab::Links, "q-links", Glyph::Link),
+                ]
+                .map(|(tab, key, glyph)| {
+                    let selected = self.tab == tab;
+                    div()
+                        .id(key)
+                        .flex_1()
+                        .h_flex()
+                        .justify_center()
+                        .gap_2()
+                        .h(px(32.))
+                        .rounded_md()
+                        .text_sm()
+                        .cursor_pointer()
+                        .map(|tab| {
+                            if selected {
+                                tab.bg(palette.surface)
+                                    .shadow_xs()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(palette.text)
+                            } else {
+                                tab.text_color(palette.muted)
+                                    .hover(|style| style.text_color(palette.text))
+                            }
+                        })
+                        .child(icon(glyph).size_4())
+                        .child(self.t(key))
+                        .on_click(cx.listener(move |view, _, window, cx| {
+                            view.set_tab(tab, window, cx);
+                        }))
+                }),
+            )
+    }
+
+    fn dropzone(&self, cx: &mut Context<Self>) -> AnyElement {
+        let palette = Palette::get(cx);
+        div()
+            .id("dropzone")
+            .v_flex()
+            .items_center()
+            .gap_2()
+            .px_4()
+            .py_4()
+            .rounded_lg()
+            .border_1()
+            .border_dashed()
+            .border_color(palette.strong_border)
+            .drag_over::<ExternalPaths>(move |style, _, _, _| {
+                style.border_color(palette.accent).bg(palette.accent_soft)
+            })
+            .child(
+                div()
+                    .size(px(40.))
+                    .rounded_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(palette.accent_soft)
+                    .child(icon(Glyph::Upload).size_5().text_color(palette.accent)),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_center()
+                    .child(self.t("q-drop-files")),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_center()
+                    .text_color(palette.muted)
+                    .child(self.t("q-drop-files-hint")),
+            )
+            .child(
+                Button::new("choose-files")
+                    .outline()
+                    .small()
+                    .mt_1()
+                    .icon(Icon::new(Glyph::Plus))
+                    .label(self.t(if self.choosing_files {
+                        "q-choosing-files"
+                    } else {
+                        "q-choose-files"
+                    }))
+                    .disabled(self.choosing_files)
+                    .tooltip(if cfg!(target_os = "macos") {
+                        "⌘O"
+                    } else {
+                        "Ctrl+O"
+                    })
+                    .on_click(cx.listener(|view, _, window, cx| view.choose_files(window, cx))),
+            )
+            .into_any_element()
+    }
+
+    fn links_box(&self, cx: &mut Context<Self>) -> AnyElement {
+        let palette = Palette::get(cx);
+        let empty = self.links.read(cx).value().trim().is_empty();
+        div()
+            .v_flex()
+            .gap_2()
+            .child(Input::new(&self.links))
+            .child(
+                div()
+                    .h_flex()
+                    .items_start()
+                    .justify_between()
+                    .gap_3()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_xs()
+                            .text_color(palette.muted)
+                            .child(if self.capabilities.yt_dlp {
+                                fill(self.t("q-add-links-hint"), &[("shortcut", SHORTCUT)])
+                            } else {
+                                self.t("q-links-unavailable").to_owned()
+                            }),
+                    )
+                    .child(
+                        Button::new("add-links")
+                            .small()
+                            .primary()
+                            .icon(Icon::new(Glyph::Plus))
+                            .label(self.t("q-add-links"))
+                            .disabled(empty || !self.capabilities.yt_dlp)
+                            .on_click(
+                                cx.listener(|view, _, window, cx| view.add_links(window, cx)),
+                            ),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    fn options(&self, running: bool, cx: &mut Context<Self>) -> Div {
+        let palette = Palette::get(cx);
+        let qualities = [
+            (
+                WhisperModel::LargeV3Turbo,
+                "faster",
+                "q-faster-hint",
+                Glyph::Zap,
+            ),
+            (
+                WhisperModel::LargeV3,
+                "more-accurate",
+                "q-accurate-hint",
+                Glyph::Target,
+            ),
+        ];
+        div()
+            .v_flex()
+            .gap_2()
+            .child(field(
+                self.t("q-spoken-language"),
+                self.t("q-spoken-language-hint"),
+                palette,
+            ))
+            .child(Select::new(&self.spoken).disabled(running))
+            .child(div().mt_2().child(field(self.t("q-quality"), "", palette)))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .gap_2()
+                    .children(qualities.map(|(model, title, hint, glyph)| {
+                        let selected = self.model == model;
+                        div()
+                            .id(title)
+                            .flex_1()
+                            .min_w_0()
                             .v_flex()
-                            .items_center()
-                            .p_6()
-                            .pb_12()
+                            .gap_0p5()
+                            .px_3()
+                            .py_2()
+                            .rounded_lg()
+                            .border_1()
+                            .map(|option| {
+                                if selected {
+                                    option
+                                        .border_color(palette.accent)
+                                        .bg(palette.accent_soft)
+                                } else {
+                                    option.border_color(palette.border)
+                                }
+                            })
+                            .when(running, |option| option.opacity(0.6))
+                            .when(!running, |option| {
+                                option
+                                    .cursor_pointer()
+                                    .when(!selected, |option| {
+                                        option.hover(|style| {
+                                            style.border_color(palette.strong_border)
+                                        })
+                                    })
+                                    .on_click(cx.listener(move |view, _, _, cx| {
+                                        view.model = model;
+                                        cx.notify();
+                                    }))
+                            })
                             .child(
                                 div()
                                     .h_flex()
-                                    .w_full()
-                                    .justify_end()
                                     .gap_2()
-                                    .when(self.settings_open, |bar| {
-                                        bar.children(
-                                            [
-                                                (Language::English, "english"),
-                                                (Language::Spanish, "spanish"),
-                                            ]
-                                            .map(
-                                                |(language, label)| {
-                                                    Button::new(label)
-                                                        .label(self.text(label))
-                                                        .when(
-                                                            self.language == language,
-                                                            Button::primary,
-                                                        )
-                                                        .on_click(cx.listener(
-                                                            move |view, _, window, cx| {
-                                                                view.set_language(
-                                                                    language, window, cx,
-                                                                )
-                                                            },
-                                                        ))
-                                                },
-                                            ),
-                                        )
-                                    })
+                                    .child(icon(glyph).size_4().text_color(if selected {
+                                        palette.accent
+                                    } else {
+                                        palette.muted
+                                    }))
                                     .child(
-                                        Button::new("settings")
-                                            .label(self.text("settings"))
-                                            .ghost()
-                                            .on_click(cx.listener(|view, _, _, cx| {
-                                                view.settings_open = !view.settings_open;
-                                                cx.notify();
-                                            })),
+                                        div()
+                                            .text_sm()
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .child(self.t(title)),
                                     ),
                             )
                             .child(
                                 div()
-                                    .v_flex()
-                                    .w_full()
-                                    .max_w(px(568.))
-                                    .gap_5()
-                                    .child(
-                                        div()
-                                            .v_flex()
-                                            .items_center()
-                                            .gap_2()
-                                            .child(
-                                                img(ImageSource::Resource(Resource::Embedded(
-                                                    "logo.png".into(),
-                                                )))
-                                                .size(px(114.)),
-                                            )
-                                            .child(
-                                                div()
-                                                    .text_3xl()
-                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                    .child(self.text("app-title")),
-                                            )
-                                            .child(muted(self.text("app-subtitle"))),
-                                    )
-                                    .child(self.form(cx))
-                                    .when(
-                                        self.job.running || self.job.stage != Stage::Queued,
-                                        |page| page.child(self.status(cx)),
-                                    )
-                                    .child(
-                                        div()
-                                            .v_flex()
-                                            .gap_1()
-                                            .px_3()
-                                            .child(
-                                                div()
-                                                    .text_sm()
-                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                    .child(self.text("privacy-notice")),
-                                            )
-                                            .child(muted(self.text("privacy-description"))),
-                                    ),
-                            ),
+                                    .text_xs()
+                                    .text_color(palette.muted)
+                                    .child(self.t(hint)),
+                            )
+                    })),
+            )
+    }
+
+    fn setup(&self, cx: &mut Context<Self>) -> Div {
+        let palette = Palette::get(cx);
+        let missing =
+            !(self.capabilities.colab && self.capabilities.yt_dlp && self.capabilities.deno);
+        div()
+            .v_flex()
+            .gap_2()
+            .p_3()
+            .rounded_lg()
+            .when(missing, |box_| box_.bg(palette.danger_soft))
+            .when(missing, |box_| {
+                box_.child(
+                    div()
+                        .h_flex()
+                        .gap_2()
+                        .text_sm()
+                        .text_color(palette.danger)
+                        .child(icon(Glyph::Alert).size_4())
+                        .child(self.t("missing-components")),
+                )
+                .child(
+                    Button::new("setup-details")
+                        .ghost()
+                        .xsmall()
+                        .icon(Icon::new(if self.setup_open {
+                            Glyph::ChevronDown
+                        } else {
+                            Glyph::ChevronRight
+                        }))
+                        .label(self.t("technical-setup-details"))
+                        .on_click(cx.listener(|view, _, _, cx| {
+                            view.setup_open = !view.setup_open;
+                            cx.notify();
+                        })),
+                )
+                .when(self.setup_open, |box_| {
+                    box_.child(
+                        div()
+                            .text_xs()
+                            .text_color(palette.muted)
+                            .child(self.t(if cfg!(windows) {
+                                "setup-instructions-windows"
+                            } else {
+                                "setup-instructions"
+                            })),
+                    )
+                })
+            })
+            .when(cfg!(windows), |box_| {
+                box_.child(
+                    Button::new("setup")
+                        .small()
+                        .label(self.t(if self.setup_running {
+                            "windows-setup-running"
+                        } else {
+                            "windows-setup"
+                        }))
+                        .disabled(self.setup_running || self.queue.is_running())
+                        .on_click(cx.listener(|view, _, window, cx| view.run_setup(window, cx))),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(palette.muted)
+                        .child(self.t("windows-setup-description")),
+                )
+                .when_some(self.setup_message.as_ref(), |box_, result| {
+                    box_.child(div().text_xs().child(match result {
+                        Ok(()) => self.t("windows-setup-complete").to_owned(),
+                        Err(message) => format!("{} {message}", self.t("windows-setup-failed")),
+                    }))
+                })
+            })
+    }
+
+    fn queue_panel(&self, wide: bool, cx: &mut Context<Self>) -> Div {
+        let palette = Palette::get(cx);
+        let items = self.queue.items();
+        let running = self.queue.is_running();
+        let list = div()
+            .v_flex()
+            .children(items.iter().map(|item| self.row(item, cx)));
+        card(palette)
+            .when(wide, |card| card.flex_1().min_h_0())
+            .when(!wide, |card| card.min_h(px(320.)))
+            .child(
+                div()
+                    .h_flex()
+                    .justify_between()
+                    .gap_3()
+                    .px_5()
+                    .pt_4()
+                    .pb_3()
+                    .child(
+                        div()
+                            .h_flex()
+                            .gap_2()
+                            .child(heading(self.t("q-queue")))
+                            .when(!items.is_empty(), |title| {
+                                title.child(
+                                    div()
+                                        .px_2()
+                                        .rounded_full()
+                                        .bg(palette.raised)
+                                        .text_xs()
+                                        .text_color(palette.muted)
+                                        .child(items.len().to_string()),
+                                )
+                            }),
+                    )
+                    .child(
+                        div()
+                            .h_flex()
+                            .gap_1()
+                            .when(running, |actions| {
+                                actions.child(
+                                    Button::new("cancel-all")
+                                        .small()
+                                        .outline()
+                                        .label(self.t(if self.queue.is_cancelling() {
+                                            "cancelling"
+                                        } else {
+                                            "q-cancel-all"
+                                        }))
+                                        .disabled(
+                                            self.queue.is_cancelling()
+                                                || self.queue.is_releasing(),
+                                        )
+                                        .tooltip(self.t("q-cancel-confirm"))
+                                        .on_click(cx.listener(|view, _, _, cx| view.cancel(cx))),
+                                )
+                            })
+                            .when(!running && self.queue.has_finished_items(), |actions| {
+                                actions.child(
+                                    Button::new("clear-finished")
+                                        .small()
+                                        .ghost()
+                                        .icon(Icon::new(Glyph::Trash))
+                                        .label(self.t("q-clear-finished"))
+                                        .on_click(cx.listener(|view, _, _, cx| {
+                                            view.queue.clear_finished();
+                                            view.expanded.clear();
+                                            cx.notify();
+                                        })),
+                                )
+                            }),
                     ),
             )
+            .when_some(self.summary(cx), Div::child)
+            .child(div().h(px(1.)).bg(palette.border))
+            .map(|card| {
+                if items.is_empty() {
+                    card.child(self.empty_state(cx))
+                } else if wide {
+                    card.child(
+                        div()
+                            .id("queue-list")
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .child(list),
+                    )
+                } else {
+                    card.child(list)
+                }
+            })
+            .when(!self.queue.activity.is_empty(), |card| {
+                card.child(self.activity(cx))
+            })
+    }
+
+    fn summary(&self, cx: &Context<Self>) -> Option<Div> {
+        let palette = Palette::get(cx);
+        let summary = self.queue.summary()?;
+        let running = self.queue.is_running();
+        let headline = if self.queue.is_cancelling() {
+            self.t("cancelling").to_owned()
+        } else if self.queue.is_releasing() {
+            self.t("q-releasing").to_owned()
+        } else if let Some(item) = self.queue.active() {
+            let State::Working(stage) = item.state else {
+                unreachable!("an active item is working")
+            };
+            format!("{} · {}", ui_stage_label(self.language, stage), item.title())
+        } else if running {
+            self.queue
+                .items()
+                .iter()
+                .find_map(|item| match item.state {
+                    State::Working(stage) => Some(ui_stage_label(self.language, stage)),
+                    _ => None,
+                })
+                .unwrap_or_else(|| self.t("getting-ready"))
+                .to_owned()
+        } else {
+            fill(
+                self.t("q-summary-finished"),
+                &[
+                    ("done", &summary.done.to_string()),
+                    ("total", &summary.total.to_string()),
+                ],
+            )
+        };
+        let mut details = Vec::new();
+        if running {
+            details.push(fill(
+                self.t("q-summary-running"),
+                &[
+                    ("done", &(summary.done + summary.failed + summary.skipped).to_string()),
+                    ("total", &summary.total.to_string()),
+                ],
+            ));
+            if let Some(seconds) = summary.remaining_seconds.filter(|seconds| *seconds >= 1.) {
+                details.push(fill(
+                    self.t("q-time-left"),
+                    &[("time", &job::format_time(seconds))],
+                ));
+            }
+        } else {
+            if summary.failed > 0 {
+                details.push(fill(
+                    self.t("q-summary-failed"),
+                    &[("count", &summary.failed.to_string())],
+                ));
+            }
+            if summary.skipped > 0 {
+                details.push(fill(
+                    self.t("q-summary-skipped"),
+                    &[("count", &summary.skipped.to_string())],
+                ));
+            }
+        }
+        let all_done = !running && summary.done == summary.total;
+        let status = if running {
+            Spinner::new()
+                .small()
+                .color(palette.accent)
+                .into_any_element()
+        } else if all_done {
+            icon(Glyph::CircleCheck)
+                .size_4()
+                .text_color(palette.success)
+                .into_any_element()
+        } else {
+            icon(Glyph::Alert)
+                .size_4()
+                .text_color(palette.warning)
+                .into_any_element()
+        };
+        Some(
+            div()
+                .v_flex()
+                .gap_2()
+                .px_5()
+                .pb_4()
+                .child(
+                    div()
+                        .h_flex()
+                        .justify_between()
+                        .gap_3()
+                        .child(
+                            div()
+                                .h_flex()
+                                .gap_2()
+                                .min_w_0()
+                                .child(status)
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_sm()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .child(headline),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .text_xs()
+                                .text_color(palette.muted)
+                                .child(details.join(" · ")),
+                        ),
+                )
+                .child(bar(
+                    summary.progress,
+                    if running {
+                        palette.accent
+                    } else if all_done {
+                        palette.success
+                    } else {
+                        palette.warning
+                    },
+                    palette,
+                ))
+                .when(running && summary.total > 1, |block| {
+                    block.child(
+                        div()
+                            .text_xs()
+                            .text_color(palette.subtle)
+                            .child(self.t("q-runtime-shared")),
+                    )
+                })
+                .when_some(self.queue.runtime_warning.clone(), |block, warning| {
+                    block.child(alert(warning, palette))
+                }),
+        )
+    }
+
+    fn empty_state(&self, cx: &Context<Self>) -> Div {
+        let palette = Palette::get(cx);
+        let steps = [
+            "q-step-upload",
+            "q-step-transcribe",
+            "q-step-save",
+            "q-step-clean",
+        ];
+        div()
+            .flex_1()
+            .v_flex()
+            .items_center()
+            .justify_center()
+            .gap_4()
+            .px_8()
+            .py_6()
+            .child(
+                div()
+                    .size(px(72.))
+                    .rounded(px(18.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(palette.accent_soft)
+                    .child(mark().size(px(48.)).text_color(palette.accent)),
+            )
+            .child(
+                div()
+                    .v_flex()
+                    .items_center()
+                    .gap_1()
+                    .max_w(px(420.))
+                    .child(
+                        div()
+                            .text_base()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(self.t("q-empty-title")),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_center()
+                            .text_color(palette.muted)
+                            .child(self.t("q-empty-body")),
+                    ),
+            )
+            .child(
+                div()
+                    .v_flex()
+                    .gap_2()
+                    .max_w(px(420.))
+                    .w_full()
+                    .children(steps.iter().enumerate().map(|(index, key)| {
+                        div()
+                            .h_flex()
+                            .items_start()
+                            .gap_3()
+                            .child(
+                                div()
+                                    .size(px(20.))
+                                    .flex_shrink_0()
+                                    .rounded_full()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .bg(palette.raised)
+                                    .text_xs()
+                                    .text_color(palette.muted)
+                                    .child((index + 1).to_string()),
+                            )
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(palette.muted)
+                                    .child(self.t(key)),
+                            )
+                    })),
+            )
+    }
+
+    fn row(&self, item: &Item, cx: &mut Context<Self>) -> AnyElement {
+        let palette = Palette::get(cx);
+        let id = item.id;
+        let running = self.queue.is_running();
+        let expanded = self.expanded.contains(&id);
+        let active = self.queue.active().is_some_and(|active| active.id == id);
+        let glyph = match &item.media {
+            Media::File(path) if is_video(path) => Glyph::Film,
+            Media::File(_) => Glyph::Music,
+            Media::Link {
+                playlist: Some(_), ..
+            } => Glyph::ListVideo,
+            Media::Link { .. } => Glyph::Link,
+        };
+        let subtitle = match (&item.state, &item.media) {
+            (State::Done(path), _) => fill(self.t("q-saved-as"), &[("name", &file_name(path))]),
+            (_, Media::File(path)) => path.parent().map(home_relative).unwrap_or_default(),
+            (
+                _,
+                Media::Link {
+                    url,
+                    duration,
+                    playlist,
+                    ..
+                },
+            ) => [Some(host(url)), duration.map(clock), playlist.clone()]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+                .join(" · "),
+        };
+        let (status_icon, status_text, status_color) = self.status(item, palette);
+        let error = match &item.state {
+            State::Failed(error) | State::Unresolved(error) => {
+                Some(without_command(error).to_owned())
+            }
+            _ => item.open_error.clone(),
+        };
+
+        let mut actions: Vec<AnyElement> = Vec::new();
+        let mut secondary: Vec<AnyElement> = Vec::new();
+        let button = |name: &'static str| Button::new(ElementId::from((name, id)));
+        match &item.state {
+            State::Done(_) => {
+                actions.push(
+                    button("open")
+                        .small()
+                        .outline()
+                        .icon(Icon::new(Glyph::FileText))
+                        .label(self.t("q-open"))
+                        .on_click(cx.listener(move |view, _, window, cx| {
+                            view.open(id, false, window, cx);
+                        }))
+                        .into_any_element(),
+                );
+                secondary.push(
+                    button("reveal")
+                        .small()
+                        .ghost()
+                        .icon(Icon::new(Glyph::FolderOpen))
+                        .tooltip(self.t("q-show-in-folder"))
+                        .on_click(cx.listener(move |view, _, window, cx| {
+                            view.open(id, true, window, cx);
+                        }))
+                        .into_any_element(),
+                );
+            }
+            State::Failed(_) | State::Skipped if !running || !self.in_run(id) => {
+                actions.push(
+                    button("retry")
+                        .small()
+                        .ghost()
+                        .icon(Icon::new(Glyph::Retry))
+                        .tooltip(self.t("q-retry"))
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            view.queue.retry(id);
+                            cx.notify();
+                        }))
+                        .into_any_element(),
+                );
+            }
+            State::Ready if item.in_playlist => {
+                actions.push(
+                    button("playlist")
+                        .small()
+                        .ghost()
+                        .icon(Icon::new(Glyph::ListVideo))
+                        .label(self.t("q-add-playlist"))
+                        .on_click(cx.listener(move |view, _, window, cx| {
+                            view.expand_playlist(id, window, cx);
+                        }))
+                        .into_any_element(),
+                );
+            }
+            State::Waiting | State::Working(_) => {
+                actions.push(
+                    button("skip")
+                        .small()
+                        .ghost()
+                        .icon(Icon::new(Glyph::Skip))
+                        .tooltip(self.t("q-skip"))
+                        .disabled(self.queue.is_cancelling() || self.queue.is_releasing())
+                        .on_click(cx.listener(move |view, _, _, cx| {
+                            view.queue.skip(id);
+                            cx.notify();
+                        }))
+                        .into_any_element(),
+                );
+            }
+            _ => {}
+        }
+        if !item.logs.is_empty() {
+            secondary.push(
+                button("details")
+                    .small()
+                    .ghost()
+                    .icon(Icon::new(if expanded {
+                        Glyph::ChevronDown
+                    } else {
+                        Glyph::ChevronRight
+                    }))
+                    .tooltip(self.t("q-details"))
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        if !view.expanded.remove(&id) {
+                            view.expanded.insert(id);
+                        }
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+            );
+        }
+        if !self.in_run(id) && item.state != State::Resolving {
+            secondary.push(
+                button("remove")
+                    .small()
+                    .ghost()
+                    .icon(Icon::new(Glyph::Close))
+                    .tooltip(self.t("q-remove"))
+                    .on_click(cx.listener(move |view, _, _, cx| {
+                        view.queue.remove(id);
+                        view.expanded.remove(&id);
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+            );
+        }
+
+        let group = SharedString::from(format!("item-{id}"));
+        div()
+            .id(ElementId::from(("item", id)))
+            .group(group.clone())
+            .v_flex()
+            .gap_2()
+            .px_5()
+            .py_3()
+            .border_b_1()
+            .border_color(palette.border)
+            .when(active, |row| row.bg(palette.accent_soft))
+            .child(
+                div()
+                    .h_flex()
+                    .gap_3()
+                    .child(
+                        div()
+                            .size(px(34.))
+                            .flex_shrink_0()
+                            .rounded_lg()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .bg(palette.raised)
+                            .child(icon(glyph).size_4().text_color(palette.muted)),
+                    )
+                    .child(
+                        div()
+                            .v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_sm()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child(item.title()),
+                            )
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_xs()
+                                    .text_color(palette.muted)
+                                    .child(subtitle),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .h_flex()
+                            .flex_shrink_0()
+                            .gap_1p5()
+                            .text_xs()
+                            .text_color(status_color)
+                            .child(status_icon)
+                            .child(status_text),
+                    )
+                    .child(div().h_flex().flex_shrink_0().gap_0p5().children(actions))
+                    .child(
+                        div()
+                            .h_flex()
+                            .flex_shrink_0()
+                            .gap_0p5()
+                            .when(!expanded, |actions| {
+                                actions
+                                    .opacity(0.)
+                                    .group_hover(group, |style| style.opacity(1.))
+                            })
+                            .children(secondary),
+                    ),
+            )
+            .when_some(
+                match item.state {
+                    State::Working(stage) => Some(stage),
+                    _ => None,
+                },
+                |row, stage| {
+                    let estimate = item
+                        .estimate
+                        .filter(|_| stage == Stage::Transcribing)
+                        .map(|estimate| {
+                            fill(
+                                self.t("q-time-left"),
+                                &[("time", &job::format_time(estimate.processing_seconds))],
+                            )
+                        });
+                    row.child(
+                        div()
+                            .pl(px(46.))
+                            .v_flex()
+                            .gap_1()
+                            .child(bar(
+                                f32::from(stage.progress()) / 100.,
+                                palette.accent,
+                                palette,
+                            ))
+                            .when_some(estimate, |progress, estimate| {
+                                progress.child(
+                                    div().text_xs().text_color(palette.muted).child(estimate),
+                                )
+                            }),
+                    )
+                },
+            )
+            .when_some(error, |row, error| {
+                row.child(
+                    div()
+                        .pl(px(46.))
+                        .text_xs()
+                        .text_color(palette.danger)
+                        .when(!expanded, |error| error.line_clamp(3))
+                        .child(error),
+                )
+            })
+            .when_some(item.warning.clone(), |row, warning| {
+                row.child(div().pl(px(46.)).child(alert(warning, palette)))
+            })
+            .when(expanded, |row| {
+                row.child(
+                    div()
+                        .ml(px(46.))
+                        .v_flex()
+                        .gap_0p5()
+                        .p_2()
+                        .rounded_md()
+                        .bg(palette.background)
+                        .font_family("monospace")
+                        .text_xs()
+                        .text_color(palette.muted)
+                        .children(
+                            item.logs
+                                .iter()
+                                .rev()
+                                .take(12)
+                                .rev()
+                                .map(|line| div().child(line.clone())),
+                        ),
+                )
+            })
+            .into_any_element()
+    }
+
+    fn in_run(&self, id: ItemId) -> bool {
+        self.queue.is_running()
+            && self
+                .queue
+                .item(id)
+                .is_some_and(|item| !matches!(item.state, State::Ready | State::Resolving | State::Unresolved(_)))
+    }
+
+    fn status(&self, item: &Item, palette: Palette) -> (AnyElement, String, Hsla) {
+        let spinner = || {
+            Spinner::new()
+                .xsmall()
+                .color(palette.accent)
+                .into_any_element()
+        };
+        let glyph = |glyph: Glyph, color: Hsla| icon(glyph).size_3p5().text_color(color).into_any_element();
+        match &item.state {
+            State::Resolving => (spinner(), self.t("q-state-resolving").to_owned(), palette.muted),
+            State::Unresolved(_) => (
+                glyph(Glyph::CircleX, palette.danger),
+                self.t("q-state-unresolved").to_owned(),
+                palette.danger,
+            ),
+            State::Ready => (
+                glyph(Glyph::CircleDashed, palette.subtle),
+                self.t("q-state-ready").to_owned(),
+                palette.muted,
+            ),
+            State::Waiting => (
+                glyph(Glyph::Clock, palette.subtle),
+                self.t("q-state-waiting").to_owned(),
+                palette.muted,
+            ),
+            State::Working(stage) => (
+                spinner(),
+                ui_stage_label(self.language, *stage).to_owned(),
+                palette.text,
+            ),
+            State::Skipping => (spinner(), self.t("q-state-skipping").to_owned(), palette.muted),
+            State::Done(_) => (
+                glyph(Glyph::CircleCheck, palette.success),
+                self.t("q-state-done").to_owned(),
+                palette.success,
+            ),
+            State::Failed(_) => (
+                glyph(Glyph::CircleX, palette.danger),
+                self.t("q-state-failed").to_owned(),
+                palette.danger,
+            ),
+            State::Skipped => (
+                glyph(Glyph::Skip, palette.subtle),
+                self.t("q-state-skipped").to_owned(),
+                palette.muted,
+            ),
+        }
+    }
+
+    fn activity(&self, cx: &mut Context<Self>) -> Div {
+        let palette = Palette::get(cx);
+        div()
+            .v_flex()
+            .border_t_1()
+            .border_color(palette.border)
+            .child(
+                div()
+                    .id("activity-toggle")
+                    .h_flex()
+                    .gap_1()
+                    .px_5()
+                    .py_2()
+                    .text_xs()
+                    .text_color(palette.muted)
+                    .cursor_pointer()
+                    .hover(|style| style.text_color(palette.text))
+                    .child(
+                        icon(if self.activity_open {
+                            Glyph::ChevronDown
+                        } else {
+                            Glyph::ChevronRight
+                        })
+                        .size_3p5(),
+                    )
+                    .child(self.t("activity-log"))
+                    .on_click(cx.listener(|view, _, _, cx| {
+                        view.activity_open = !view.activity_open;
+                        cx.notify();
+                    })),
+            )
+            .when(self.activity_open, |log| {
+                log.child(
+                    div()
+                        .id("activity")
+                        .max_h(px(150.))
+                        .overflow_y_scroll()
+                        .mx_5()
+                        .mb_3()
+                        .p_2()
+                        .rounded_md()
+                        .bg(palette.background)
+                        .font_family("monospace")
+                        .text_xs()
+                        .text_color(palette.muted)
+                        .children(
+                            self.queue
+                                .activity
+                                .iter()
+                                .rev()
+                                .take(ACTIVITY_LINES)
+                                .map(|line| div().child(line.clone())),
+                        ),
+                )
+            })
     }
 }
 
-fn card() -> Div {
+fn icon(glyph: Glyph) -> Icon {
+    Icon::new(glyph)
+}
+
+/// The pudu mascot, drawn in the text color like an icon.
+fn mark() -> Icon {
+    Icon::empty().path("pudu/mark.svg")
+}
+
+fn card(palette: Palette) -> Div {
     div()
         .v_flex()
-        .gap_3()
-        .p_4()
         .rounded_xl()
         .border_1()
-        .border_color(rgb(BORDER))
-        .bg(rgb(CARD))
+        .border_color(palette.border)
+        .bg(palette.surface)
+        .overflow_hidden()
 }
 
-fn muted(label: impl Into<SharedString>) -> Div {
-    div().text_sm().text_color(rgb(MUTED)).child(label.into())
-}
-
-fn alert(label: impl Into<SharedString>) -> Div {
+fn heading(label: &'static str) -> Div {
     div()
-        .text_sm()
-        .text_color(rgb(ERROR))
-        .p_2()
-        .child(label.into())
+        .text_base()
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(label)
 }
 
-fn row_label(title: &'static str, note: &'static str) -> Div {
-    div().h_flex().justify_between().gap_3().child(
-        div()
-            .v_flex()
-            .min_w_0()
-            .child(div().text_sm().child(title))
-            .child(muted(note)),
-    )
+fn field(title: &'static str, hint: &'static str, palette: Palette) -> Div {
+    div()
+        .v_flex()
+        .gap_0p5()
+        .child(
+            div()
+                .text_sm()
+                .font_weight(FontWeight::MEDIUM)
+                .child(title),
+        )
+        .when(!hint.is_empty(), |field| {
+            field.child(div().text_xs().text_color(palette.muted).child(hint))
+        })
+}
+
+fn bar(progress: f32, color: Hsla, palette: Palette) -> Div {
+    div()
+        .h(px(4.))
+        .w_full()
+        .rounded_full()
+        .bg(palette.raised)
+        .child(
+            div()
+                .h_full()
+                .rounded_full()
+                .bg(color)
+                .w(relative(progress.clamp(0., 1.))),
+        )
+}
+
+fn alert(message: String, palette: Palette) -> Div {
+    let command = command_in(&message).map(str::to_owned);
+    div()
+        .h_flex()
+        .items_start()
+        .gap_2()
+        .p_2()
+        .rounded_md()
+        .bg(palette.danger_soft)
+        .text_xs()
+        .text_color(palette.danger)
+        .child(icon(Glyph::Alert).size_3p5().mt(px(1.)))
+        .child(div().flex_1().min_w_0().child(message))
+        .when_some(command, |alert, command| {
+            alert.child(
+                Button::new(SharedString::from(format!("copy-{command}")))
+                    .xsmall()
+                    .ghost()
+                    .icon(Icon::new(Glyph::Copy))
+                    .tooltip(command.clone())
+                    .on_click(move |_, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(command.clone()));
+                    }),
+            )
+        })
+}
+
+/// The detail of a "`command` failed (code): detail" error. The full error
+/// stays in the item's details.
+fn without_command(error: &str) -> &str {
+    if error.starts_with('`')
+        && error.contains("` failed (")
+        && let Some((_, detail)) = error.split_once("): ")
+    {
+        detail
+    } else {
+        error
+    }
+}
+
+/// The command a warning asks the person to run.
+fn command_in(message: &str) -> Option<&str> {
+    let (_, rest) = message.split_once("Run `")?;
+    rest.split_once('`').map(|(command, _)| command)
+}
+
+/// Replace `{ $name }` placeholders in a catalog message.
+fn fill(template: &str, values: &[(&str, &str)]) -> String {
+    values
+        .iter()
+        .fold(template.to_owned(), |message, (name, value)| {
+            message.replace(&format!("{{ ${name} }}"), value)
+        })
+}
+
+fn is_video(path: &Path) -> bool {
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| {
+            ["mp4", "m4v", "mkv", "mov", "webm", "avi", "mpeg"]
+                .iter()
+                .any(|known| known.eq_ignore_ascii_case(extension))
+        })
+}
+
+fn home_relative(path: &Path) -> String {
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .and_then(|home| path.strip_prefix(home).ok().map(Path::to_path_buf))
+        .map_or_else(
+            || path.display().to_string(),
+            |relative| {
+                if relative.as_os_str().is_empty() {
+                    "~".to_owned()
+                } else {
+                    format!("~/{}", relative.display())
+                }
+            },
+        )
+}
+
+fn host(url: &str) -> String {
+    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+    let host = rest.split(['/', '?', '#']).next().unwrap_or(rest);
+    host.strip_prefix("www.").unwrap_or(host).to_owned()
+}
+
+fn clock(seconds: f64) -> String {
+    let total = seconds.round() as u64;
+    let (hours, minutes, seconds) = (total / 3600, total % 3600 / 60, total % 60);
+    if hours > 0 {
+        format!("{hours}:{minutes:02}:{seconds:02}")
+    } else {
+        format!("{minutes}:{seconds:02}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn messages_and_labels_are_formatted() {
+        assert_eq!(
+            fill("{ $done } of { $total }", &[("done", "2"), ("total", "5")]),
+            "2 of 5"
+        );
+        assert_eq!(host("https://www.youtube.com/watch?v=1"), "youtube.com");
+        assert_eq!(host("http://example.test"), "example.test");
+        assert_eq!(clock(61.4), "1:01");
+        assert_eq!(clock(3_725.), "1:02:05");
+        assert_eq!(
+            without_command("`colab upload -s a b c` failed (1): [colab] Upload failed"),
+            "[colab] Upload failed"
+        );
+        assert_eq!(without_command("Unsupported URL"), "Unsupported URL");
+        assert_eq!(
+            command_in("Cleanup warning: x. Run `colab stop -s a` if the session still exists."),
+            Some("colab stop -s a")
+        );
+    }
+
+    #[test]
+    fn every_queue_message_exists_in_both_catalogs() {
+        let catalogs = [
+            include_str!("../../../assets/i18n/en-US.ftl"),
+            include_str!("../../../assets/i18n/es-ES.ftl"),
+        ];
+        let source = include_str!("view.rs");
+        let keys: Vec<_> = source
+            .split('"')
+            .filter(|word| {
+                word.len() > 2
+                    && word.starts_with("q-")
+                    && word.chars().all(|ch| ch.is_ascii_lowercase() || ch == '-')
+            })
+            .collect();
+        assert!(keys.len() > 30);
+        for key in keys {
+            for catalog in catalogs {
+                assert!(
+                    catalog.lines().any(|line| line.starts_with(&format!("{key} = "))),
+                    "{key} is missing"
+                );
+            }
+        }
+    }
 }

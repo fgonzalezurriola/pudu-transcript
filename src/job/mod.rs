@@ -5,12 +5,15 @@ mod source;
 mod tools;
 
 use std::path::PathBuf;
+use std::sync::{Mutex, PoisonError, mpsc};
+use std::thread;
 
 pub use language::TranscriptionLanguage;
 pub use process::Cancellation;
-pub use source::JobSource;
+#[allow(unused_imports, reason = "Each frontend uses a different part of the link API")]
+pub use source::{JobSource, LinkEntry, PLAYLIST_LIMIT, PlaylistInfo, ResolvedLink, resolve_link};
 
-use runtime::ColabTranscriber;
+use runtime::ColabRuntime;
 use source::{PreparedInput, SystemSource};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -97,6 +100,55 @@ pub struct JobRequest {
     pub language: TranscriptionLanguage,
 }
 
+/// One source in a queue.
+#[derive(Clone, Debug)]
+pub struct QueueItem {
+    pub source: JobSource,
+    /// Cancelling it skips this source and lets the queue continue.
+    pub skip: Cancellation,
+}
+
+impl QueueItem {
+    pub fn new(source: JobSource) -> Self {
+        Self {
+            source,
+            skip: Cancellation::default(),
+        }
+    }
+}
+
+/// Sources transcribed in order on one shared disposable runtime. Each source
+/// is its own transcription job with its own transcript and outcome.
+#[derive(Clone, Debug)]
+pub struct QueueRequest {
+    pub items: Vec<QueueItem>,
+    pub model: WhisperModel,
+    pub language: TranscriptionLanguage,
+}
+
+#[derive(Clone, Debug)]
+pub enum QueueEvent {
+    /// An event of the source at this position. Allocation and Whisper
+    /// installation are reported by the source that waits for them.
+    Item(usize, JobEvent),
+    /// Runtime release: the `CleaningUp` stage, its log and any warning.
+    Runtime(JobEvent),
+    /// Every source has an outcome and the runtime was released.
+    Finished,
+}
+
+impl JobEvent {
+    /// Whether this event ends a transcription job.
+    pub const fn is_terminal(&self) -> bool {
+        matches!(
+            self,
+            Self::Stage(Stage::Complete | Stage::Failed | Stage::Cancelled)
+                | Self::Finished(_)
+                | Self::Cancelled
+        )
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Capabilities {
     pub colab: bool,
@@ -170,59 +222,183 @@ trait SourceAdapter {
     ) -> Result<PreparedInput, String>;
 }
 
-trait TranscriberAdapter {
+/// Why a source could not be transcribed on an allocated runtime.
+#[derive(Debug)]
+enum Failure {
+    /// Only this source failed. The runtime can take the next one.
+    Item(String),
+    /// The runtime cannot transcribe anything else.
+    Runtime(String),
+}
+
+impl From<String> for Failure {
+    fn from(error: String) -> Self {
+        Self::Item(error)
+    }
+}
+
+trait RuntimeAdapter {
+    fn allocate(&mut self, emit: &mut dyn FnMut(JobEvent)) -> Result<(), String>;
     fn transcribe(
-        &self,
+        &mut self,
         input: &PreparedInput,
+        index: usize,
         model: WhisperModel,
         language: TranscriptionLanguage,
         cancellation: &Cancellation,
         emit: &mut dyn FnMut(JobEvent),
-    ) -> Result<PathBuf, String>;
+    ) -> Result<PathBuf, Failure>;
+    /// Called once after the last source when `allocate` was called.
+    fn release(&mut self, emit: &mut dyn FnMut(JobEvent));
 }
 
-pub fn run(request: &JobRequest, cancellation: &Cancellation, mut emit: impl FnMut(JobEvent)) {
-    run_with(
-        request,
-        &SystemSource,
-        &ColabTranscriber,
-        cancellation,
-        &mut emit,
-    );
-}
-
-fn run_with(
+/// Run one transcription job. The terminal events come after cleanup.
+pub fn run(
     request: &JobRequest,
-    source: &dyn SourceAdapter,
-    transcriber: &dyn TranscriberAdapter,
+    cancellation: &Cancellation,
+    mut emit: impl FnMut(JobEvent) + Send,
+) {
+    let queue = QueueRequest {
+        items: vec![QueueItem::new(request.source.clone())],
+        model: request.model,
+        language: request.language,
+    };
+    run_queue(&queue, cancellation, single_job_events(&mut emit));
+}
+
+/// Adapt queue events of a one-source queue to the events of one job, holding
+/// the terminal events until the runtime has been released.
+fn single_job_events(emit: &mut impl FnMut(JobEvent)) -> impl FnMut(QueueEvent) + '_ {
+    let mut terminal = Vec::new();
+    move |event| match event {
+        QueueEvent::Item(_, event) if event.is_terminal() => terminal.push(event),
+        QueueEvent::Item(_, event) | QueueEvent::Runtime(event) => emit(event),
+        QueueEvent::Finished => terminal.drain(..).for_each(&mut *emit),
+    }
+}
+
+/// Transcribe every source of a queue on one disposable runtime. The next URL
+/// source downloads while the current one transcribes. A source that fails is
+/// reported and the queue continues; a runtime that cannot be allocated or
+/// prepared fails every source that has not finished.
+pub fn run_queue(
+    request: &QueueRequest,
+    cancellation: &Cancellation,
+    mut emit: impl FnMut(QueueEvent) + Send,
+) {
+    let mut runtime = ColabRuntime::new(cancellation);
+    run_queue_with(request, &SystemSource, &mut runtime, cancellation, &mut emit);
+}
+
+fn run_queue_with(
+    request: &QueueRequest,
+    source: &(dyn SourceAdapter + Sync),
+    runtime: &mut dyn RuntimeAdapter,
+    cancellation: &Cancellation,
+    emit: &mut (dyn FnMut(QueueEvent) + Send),
+) {
+    let emit = Mutex::new(emit);
+    let send = |event| (emit.lock().unwrap_or_else(PoisonError::into_inner))(event);
+    let tokens: Vec<_> = request
+        .items
+        .iter()
+        .map(|item| item.skip.joined(cancellation))
+        .collect();
+    // Stops preparing sources once the runtime cannot take them.
+    let stop = Cancellation::default();
+    let mut allocated = false;
+    let mut runtime_failure: Option<String> = None;
+
+    thread::scope(|scope| {
+        // A rendezvous channel: at most one source waits, prepared, while
+        // another transcribes, which bounds the temporary downloads to two.
+        let (sender, receiver) = mpsc::sync_channel(0);
+        let (tokens, stop, send) = (&tokens, &stop, &send);
+        scope.spawn(move || {
+            for (index, item) in request.items.iter().enumerate() {
+                let preparation = tokens[index].joined(stop);
+                let prepared = source.prepare(&item.source, &preparation, &mut |event| {
+                    send(QueueEvent::Item(index, event));
+                });
+                if sender.send((index, prepared)).is_err() {
+                    break;
+                }
+            }
+        });
+
+        for (index, prepared) in receiver {
+            let token = &tokens[index];
+            let emit = &mut |event| send(QueueEvent::Item(index, event));
+            let outcome = match (prepared, &runtime_failure) {
+                (Ok(mut input), None) => {
+                    let outcome = transcribe_prepared(
+                        &input,
+                        index,
+                        request,
+                        runtime,
+                        &mut allocated,
+                        token,
+                        emit,
+                    );
+                    if let Err(Failure::Runtime(error)) = &outcome {
+                        runtime_failure = Some(error.clone());
+                        stop.cancel();
+                    }
+                    if let Err(warning) = input.cleanup() {
+                        emit(JobEvent::CleanupWarning(warning));
+                    }
+                    outcome.map_err(|(Failure::Item(error) | Failure::Runtime(error))| error)
+                }
+                (Ok(mut input), Some(error)) => {
+                    if let Err(warning) = input.cleanup() {
+                        emit(JobEvent::CleanupWarning(warning));
+                    }
+                    Err(error.clone())
+                }
+                (Err(_), Some(error)) => Err(error.clone()),
+                (Err(error), None) => Err(error),
+            };
+            match outcome {
+                Ok(path) => {
+                    emit(JobEvent::Stage(Stage::Complete));
+                    emit(JobEvent::Finished(Ok(path)));
+                }
+                Err(error) => fail(error, token, emit),
+            }
+        }
+    });
+
+    if allocated {
+        send(QueueEvent::Runtime(JobEvent::Stage(Stage::CleaningUp)));
+        runtime.release(&mut |event| send(QueueEvent::Runtime(event)));
+    }
+    send(QueueEvent::Finished);
+}
+
+fn transcribe_prepared(
+    input: &PreparedInput,
+    index: usize,
+    request: &QueueRequest,
+    runtime: &mut dyn RuntimeAdapter,
+    allocated: &mut bool,
     cancellation: &Cancellation,
     emit: &mut dyn FnMut(JobEvent),
-) {
-    let mut prepared = match source.prepare(&request.source, cancellation, emit) {
-        Ok(prepared) => prepared,
-        Err(error) => {
-            fail(error, cancellation, emit);
-            return;
-        }
-    };
-
-    let result = transcriber.transcribe(
-        &prepared,
+) -> Result<PathBuf, Failure> {
+    cancellation.check()?;
+    if !*allocated {
+        *allocated = true;
+        emit(JobEvent::Stage(Stage::Allocating));
+        runtime.allocate(emit).map_err(Failure::Runtime)?;
+    }
+    cancellation.check()?;
+    runtime.transcribe(
+        input,
+        index,
         request.model,
         request.language,
         cancellation,
         emit,
-    );
-    if let Err(warning) = prepared.cleanup() {
-        emit(JobEvent::CleanupWarning(warning));
-    }
-    match result {
-        Ok(output) => {
-            emit(JobEvent::Stage(Stage::Complete));
-            emit(JobEvent::Finished(Ok(output)));
-        }
-        Err(error) => fail(error, cancellation, emit),
-    }
+    )
 }
 
 fn fail(error: String, cancellation: &Cancellation, emit: &mut dyn FnMut(JobEvent)) {
@@ -268,6 +444,10 @@ mod tests {
         });
         if mode == "before" {
             cancellation.cancel();
+        }
+        if mode == "queue" {
+            assert_queue_shares_the_runtime(&root);
+            return;
         }
         let mut events = Vec::new();
         run(
@@ -341,6 +521,41 @@ mod tests {
                     .starts_with(".pudu-transcript-")
             }));
         }
+    }
+
+    #[cfg(unix)]
+    fn assert_queue_shares_the_runtime(root: &std::path::Path) {
+        use std::fs;
+        fs::write(root.join("second.media"), "media").unwrap();
+        let request = QueueRequest {
+            items: ["input.media", "second.media"]
+                .map(|name| QueueItem::new(JobSource::Local(root.join(name))))
+                .into(),
+            model: WhisperModel::LargeV3,
+            language: TranscriptionLanguage::SPANISH,
+        };
+        let mut events = Vec::new();
+        run_queue(&request, &Cancellation::default(), |event| events.push(event));
+        let commands = fs::read_to_string(root.join("commands")).unwrap();
+        let count = |name: &str| commands.lines().filter(|line| *line == name).count();
+        assert_eq!(
+            [count("new"), count("install"), count("upload"), count("stop")],
+            [1, 1, 2, 1],
+            "{commands}"
+        );
+        assert_eq!(commands.lines().last(), Some("stop"));
+        let transcripts: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                QueueEvent::Item(index, JobEvent::Finished(Ok(path))) => Some((*index, path.clone())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            transcripts,
+            [(0, root.join("input-2.txt")), (1, root.join("second.txt"))]
+        );
+        assert!(matches!(events.last(), Some(QueueEvent::Finished)));
     }
 
     #[cfg(unix)]
@@ -460,6 +675,7 @@ mod tests {
             "alloc-refusal",
             "alloc-limit",
             "alloc-auth",
+            "queue",
         ] {
             let root = tempfile::tempdir().unwrap();
             fs::write(root.path().join("input.media"), "media").unwrap();
@@ -553,92 +769,203 @@ printf '%s\n' "$file"
         }
     }
 
-    struct FakeSource {
-        result: Result<PathBuf, String>,
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+
+    /// Records what the fakes did, in order, across the preparing thread.
+    #[derive(Clone, Default)]
+    struct Journal(Arc<Mutex<Vec<String>>>);
+
+    impl Journal {
+        fn push(&self, entry: impl Into<String>) {
+            self.0.lock().unwrap().push(entry.into());
+        }
+        fn entries(&self) -> Vec<String> {
+            self.0.lock().unwrap().clone()
+        }
+        fn wait_for(&self, entry: &str) -> bool {
+            let started = Instant::now();
+            while started.elapsed() < Duration::from_secs(5) {
+                if self.entries().iter().any(|line| line == entry) {
+                    return true;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            false
+        }
     }
+
+    /// Prepares `ok:<name>` sources and fails `fail:<reason>` ones.
+    struct FakeSource(Journal);
 
     impl SourceAdapter for FakeSource {
         fn prepare(
             &self,
-            _source: &JobSource,
-            _cancellation: &Cancellation,
+            source: &JobSource,
+            cancellation: &Cancellation,
             _emit: &mut dyn FnMut(JobEvent),
         ) -> Result<PreparedInput, String> {
-            self.result.clone().map(PreparedInput::for_test)
+            let JobSource::Local(path) = source else {
+                unreachable!()
+            };
+            let name = path.display().to_string();
+            self.0.push(format!("prepare {name}"));
+            cancellation.check()?;
+            match name.split_once(':') {
+                Some(("fail", reason)) => Err(reason.to_owned()),
+                _ => Ok(PreparedInput::for_test(PathBuf::from(format!("{name}.txt")))),
+            }
         }
     }
 
-    struct FakeTranscriber(Result<(), String>);
+    #[derive(Default)]
+    struct FakeRuntime {
+        journal: Journal,
+        allocation: Option<String>,
+        /// Item index → failure for that item.
+        failures: Vec<(usize, Failure)>,
+        /// Item index → a token to cancel while that item transcribes.
+        cancel_during: Option<(usize, Cancellation)>,
+        /// Item whose transcription waits for the next source to be prepared.
+        overlap: Option<usize>,
+    }
 
-    impl TranscriberAdapter for FakeTranscriber {
+    impl RuntimeAdapter for FakeRuntime {
+        fn allocate(&mut self, _emit: &mut dyn FnMut(JobEvent)) -> Result<(), String> {
+            self.journal.push("allocate");
+            self.allocation.clone().map_or(Ok(()), Err)
+        }
+
         fn transcribe(
-            &self,
+            &mut self,
             input: &PreparedInput,
+            index: usize,
             _model: WhisperModel,
             _language: TranscriptionLanguage,
-            _cancellation: &Cancellation,
+            cancellation: &Cancellation,
             emit: &mut dyn FnMut(JobEvent),
-        ) -> Result<PathBuf, String> {
-            emit(JobEvent::Stage(Stage::CleaningUp));
-            self.0.clone().map(|()| input.output.clone())
+        ) -> Result<PathBuf, Failure> {
+            self.journal.push(format!("transcribe {index}"));
+            emit(JobEvent::Stage(Stage::Transcribing));
+            if self.overlap == Some(index) {
+                assert!(
+                    self.journal.wait_for(&format!("prepare ok:{}", index + 1)),
+                    "the next source was not prepared during transcription"
+                );
+            }
+            if let Some((_, token)) = self.cancel_during.take_if(|(at, _)| *at == index) {
+                token.cancel();
+            }
+            cancellation.check()?;
+            if let Some(position) = self.failures.iter().position(|(at, _)| *at == index) {
+                return Err(self.failures.remove(position).1);
+            }
+            Ok(input.output.clone())
+        }
+
+        fn release(&mut self, _emit: &mut dyn FnMut(JobEvent)) {
+            self.journal.push("release");
         }
     }
 
-    fn request() -> JobRequest {
-        JobRequest {
-            source: JobSource::Local(PathBuf::from("input.mp3")),
+    fn queue(names: &[&str]) -> QueueRequest {
+        QueueRequest {
+            items: names
+                .iter()
+                .map(|name| QueueItem::new(JobSource::Local(PathBuf::from(name))))
+                .collect(),
             model: WhisperModel::LargeV3Turbo,
             language: TranscriptionLanguage::SPANISH,
         }
     }
 
-    #[test]
-    fn successful_job_finishes_with_the_prepared_output() {
-        let output = PathBuf::from("output.txt");
-        let source = FakeSource {
-            result: Ok(output.clone()),
-        };
+    fn run_fake(
+        request: &QueueRequest,
+        runtime: &mut FakeRuntime,
+        cancellation: &Cancellation,
+    ) -> Vec<QueueEvent> {
         let mut events = Vec::new();
+        let source = FakeSource(runtime.journal.clone());
+        run_queue_with(request, &source, runtime, cancellation, &mut |event| {
+            events.push(event);
+        });
+        events
+    }
 
-        run_with(
-            &request(),
+    /// Each item's terminal outcome: a transcript, an error, or "cancelled".
+    fn outcomes(events: &[QueueEvent], count: usize) -> Vec<String> {
+        (0..count)
+            .map(|wanted| {
+                let terminal: Vec<_> = events
+                    .iter()
+                    .filter_map(|event| match event {
+                        QueueEvent::Item(index, event) if *index == wanted => Some(event),
+                        _ => None,
+                    })
+                    .filter(|event| matches!(event, JobEvent::Finished(_) | JobEvent::Cancelled))
+                    .collect();
+                assert_eq!(terminal.len(), 1, "item {wanted}: {terminal:?}");
+                match terminal[0] {
+                    JobEvent::Finished(Ok(path)) => path.display().to_string(),
+                    JobEvent::Finished(Err(error)) => format!("error: {error}"),
+                    _ => "cancelled".to_owned(),
+                }
+            })
+            .collect()
+    }
+
+    fn single(runtime: &mut FakeRuntime, name: &str) -> Vec<JobEvent> {
+        let mut events = Vec::new();
+        let mut emit = |event| events.push(event);
+        let mut adapter = single_job_events(&mut emit);
+        let source = FakeSource(runtime.journal.clone());
+        run_queue_with(
+            &queue(&[name]),
             &source,
-            &FakeTranscriber(Ok(())),
+            runtime,
             &Cancellation::default(),
-            &mut |event| {
-                events.push(event);
-            },
+            &mut |event| adapter(event),
         );
+        drop(adapter);
+        events
+    }
 
+    #[test]
+    fn successful_job_finishes_with_the_prepared_output_after_cleanup() {
+        let mut runtime = FakeRuntime::default();
+        let events = single(&mut runtime, "ok:talk");
+        let cleanup = events
+            .iter()
+            .position(|event| matches!(event, JobEvent::Stage(Stage::CleaningUp)))
+            .unwrap();
+        assert_eq!(cleanup, events.len() - 3);
         assert!(matches!(
-            events.get(events.len() - 2),
-            Some(JobEvent::Stage(Stage::Complete))
+            events[events.len() - 2],
+            JobEvent::Stage(Stage::Complete)
         ));
-        assert!(matches!(events.last(), Some(JobEvent::Finished(Ok(path))) if path == &output));
+        assert!(
+            matches!(events.last(), Some(JobEvent::Finished(Ok(path))) if path == &PathBuf::from("ok:talk.txt"))
+        );
+        assert_eq!(
+            runtime.journal.entries(),
+            ["prepare ok:talk", "allocate", "transcribe 0", "release"]
+        );
     }
 
     #[test]
     fn transcription_failure_is_reported_after_cleanup() {
-        let source = FakeSource {
-            result: Ok(PathBuf::from("output.txt")),
+        let mut runtime = FakeRuntime {
+            failures: vec![(0, Failure::Item("runtime failed".to_owned()))],
+            ..FakeRuntime::default()
         };
-        let mut events = Vec::new();
-
-        run_with(
-            &request(),
-            &source,
-            &FakeTranscriber(Err("runtime failed".to_owned())),
-            &Cancellation::default(),
-            &mut |event| events.push(event),
-        );
-
+        let events = single(&mut runtime, "ok:talk");
         assert!(matches!(
-            events.first(),
-            Some(JobEvent::Stage(Stage::CleaningUp))
+            events[events.len() - 3],
+            JobEvent::Stage(Stage::CleaningUp)
         ));
         assert!(matches!(
-            events.get(events.len() - 2),
-            Some(JobEvent::Stage(Stage::Failed))
+            events[events.len() - 2],
+            JobEvent::Stage(Stage::Failed)
         ));
         assert!(
             matches!(events.last(), Some(JobEvent::Finished(Err(error))) if error == "runtime failed")
@@ -646,27 +973,89 @@ printf '%s\n' "$file"
     }
 
     #[test]
-    fn source_failure_does_not_start_the_transcriber() {
-        let source = FakeSource {
-            result: Err("source failed".to_owned()),
-        };
-        let mut events = Vec::new();
-
-        run_with(
-            &request(),
-            &source,
-            &FakeTranscriber(Ok(())),
-            &Cancellation::default(),
-            &mut |event| events.push(event),
-        );
-
+    fn source_failure_does_not_start_the_runtime() {
+        let mut runtime = FakeRuntime::default();
+        let events = single(&mut runtime, "fail:source failed");
         assert_eq!(events.len(), 2);
-        assert!(matches!(
-            events.first(),
-            Some(JobEvent::Stage(Stage::Failed))
-        ));
+        assert!(matches!(events[0], JobEvent::Stage(Stage::Failed)));
         assert!(
             matches!(events.last(), Some(JobEvent::Finished(Err(error))) if error == "source failed")
         );
+        assert_eq!(runtime.journal.entries(), ["prepare fail:source failed"]);
+    }
+
+    #[test]
+    fn a_queue_shares_one_runtime_and_survives_a_failed_source() {
+        let mut runtime = FakeRuntime {
+            failures: vec![(2, Failure::Item("exec failed".to_owned()))],
+            overlap: Some(0),
+            ..FakeRuntime::default()
+        };
+        let request = queue(&["ok:0", "ok:1", "ok:2", "fail:gone", "ok:4"]);
+        let events = run_fake(&request, &mut runtime, &Cancellation::default());
+        assert_eq!(
+            outcomes(&events, 5),
+            ["ok:0.txt", "ok:1.txt", "error: exec failed", "error: gone", "ok:4.txt"]
+        );
+        let journal = runtime.journal.entries();
+        assert_eq!(journal.iter().filter(|line| *line == "allocate").count(), 1);
+        assert_eq!(journal.last().map(String::as_str), Some("release"));
+        assert!(matches!(events.last(), Some(QueueEvent::Finished)));
+        assert!(matches!(
+            events[events.len() - 2],
+            QueueEvent::Runtime(JobEvent::Stage(Stage::CleaningUp))
+        ));
+    }
+
+    #[test]
+    fn a_runtime_failure_fails_every_unfinished_source() {
+        for (allocation, failures) in [
+            (Some("no GPU".to_owned()), vec![]),
+            (None, vec![(0, Failure::Runtime("no GPU".to_owned()))]),
+        ] {
+            let mut runtime = FakeRuntime {
+                allocation,
+                failures,
+                ..FakeRuntime::default()
+            };
+            let request = queue(&["ok:0", "ok:1", "ok:2"]);
+            let events = run_fake(&request, &mut runtime, &Cancellation::default());
+            assert_eq!(outcomes(&events, 3), ["error: no GPU"; 3]);
+            let journal = runtime.journal.entries();
+            assert!(!journal.iter().any(|line| line == "transcribe 1"));
+            assert_eq!(journal.last().map(String::as_str), Some("release"));
+        }
+    }
+
+    #[test]
+    fn a_skipped_source_is_cancelled_and_the_queue_continues() {
+        let request = queue(&["ok:0", "ok:1", "ok:2"]);
+        let mut runtime = FakeRuntime {
+            cancel_during: Some((1, request.items[1].skip.clone())),
+            ..FakeRuntime::default()
+        };
+        let events = run_fake(&request, &mut runtime, &Cancellation::default());
+        assert_eq!(outcomes(&events, 3), ["ok:0.txt", "cancelled", "ok:2.txt"]);
+
+        let request = queue(&["ok:0", "ok:1"]);
+        request.items[0].skip.cancel();
+        let mut runtime = FakeRuntime::default();
+        let events = run_fake(&request, &mut runtime, &Cancellation::default());
+        assert_eq!(outcomes(&events, 2), ["cancelled", "ok:1.txt"]);
+    }
+
+    #[test]
+    fn cancelling_the_queue_cancels_every_unfinished_source_and_releases_once() {
+        let cancellation = Cancellation::default();
+        let mut runtime = FakeRuntime {
+            cancel_during: Some((1, cancellation.clone())),
+            ..FakeRuntime::default()
+        };
+        let request = queue(&["ok:0", "ok:1", "ok:2"]);
+        let events = run_fake(&request, &mut runtime, &cancellation);
+        assert_eq!(outcomes(&events, 3), ["ok:0.txt", "cancelled", "cancelled"]);
+        let journal = runtime.journal.entries();
+        assert!(!journal.iter().any(|line| line == "transcribe 2"));
+        assert_eq!(journal.iter().filter(|line| *line == "release").count(), 1);
     }
 }

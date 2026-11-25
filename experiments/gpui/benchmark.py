@@ -178,14 +178,14 @@ class Display:
         self.wait(visible)
 
     @contextmanager
-    def launch(self, binary, work, **env):
-        work.mkdir()
+    def launch(self, binary, work, *arguments, **env):
+        work.mkdir(exist_ok=True)
         for tool in ("colab", "deno", "yt-dlp", "xdg-open"):
             (work / tool).symlink_to(Path(__file__).with_name("mock-sidecar.py").resolve())
         with (work / "app.log").open("wb") as log:
             start = perf_counter()
             app = sp.Popen(
-                [str(binary)],
+                [str(binary), *arguments],
                 env=self.env | {
                     "HOME": str(work),
                     "XDG_CONFIG_HOME": str(work / ".config"),

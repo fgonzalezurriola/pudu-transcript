@@ -33,7 +33,10 @@ const LOGO: &[u8] = include_bytes!("../logo.png");
 fn main() -> std::process::ExitCode {
     match cli::run() {
         cli::Invocation::Exit(code) => code,
-        cli::Invocation::Desktop => {
+        cli::Invocation::Desktop(files) => {
+            if !files.is_empty() {
+                eprintln!("This build opens one file at a time. Choose it in the window.");
+            }
             launch_desktop();
             std::process::ExitCode::SUCCESS
         }

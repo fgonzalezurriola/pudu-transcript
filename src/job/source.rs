@@ -164,6 +164,10 @@ fn download_source(
     command.args([
         "--ignore-config",
         "--no-playlist",
+        // A playlist link must be expanded with `resolve_link` first; never
+        // download more than one of its videos here.
+        "--playlist-items",
+        "1",
         "--no-warnings",
         "--no-progress",
         "--no-live-from-start",
@@ -194,7 +198,7 @@ fn download_source(
         .rev()
         .map(PathBuf::from)
         .find(|path| path.is_file())
-        .ok_or_else(|| "yt-dlp finished without producing a media file".to_owned())?;
+        .ok_or_else(|| skipped_download(&output))?;
     let output = output_for_download(&input)?;
     emit(PreparationEvent::Log(format!(
         "Source downloaded: {}",
@@ -205,6 +209,168 @@ fn download_source(
         input,
         output,
         temporary_directory: Some(temporary_directory),
+    })
+}
+
+/// Explain why yt-dlp exited successfully without a file.
+fn skipped_download(output: &std::process::Output) -> String {
+    let text = [&output.stdout, &output.stderr]
+        .map(|stream| String::from_utf8_lossy(stream).to_ascii_lowercase())
+        .join("\n");
+    if text.contains("does not pass filter") {
+        "yt-dlp skipped this media: live streams and media longer than six hours are not supported"
+            .to_owned()
+    } else if text.contains("max-filesize") {
+        "yt-dlp skipped this media because it is larger than 2 GiB".to_owned()
+    } else {
+        "yt-dlp finished without producing a media file".to_owned()
+    }
+}
+
+/// The most videos one playlist link adds.
+pub const PLAYLIST_LIMIT: usize = 200;
+
+/// One media item a link refers to.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LinkEntry {
+    pub url: String,
+    pub title: Option<String>,
+    pub duration: Option<f64>,
+}
+
+/// The media items behind one link.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ResolvedLink {
+    pub entries: Vec<LinkEntry>,
+    /// Set when the link was a playlist.
+    pub playlist: Option<PlaylistInfo>,
+    /// The link is one video that also names a playlist, which
+    /// `resolve_link(url, true, ..)` would add instead.
+    pub belongs_to_playlist: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct PlaylistInfo {
+    pub title: Option<String>,
+    /// Videos in the playlist, including any beyond [`PLAYLIST_LIMIT`].
+    pub total: usize,
+}
+
+/// List the media a public link refers to without downloading it. A playlist
+/// link expands to its first [`PLAYLIST_LIMIT`] videos. A link to a video in a
+/// playlist stays one video unless `whole_playlist` is set.
+pub fn resolve_link(
+    url: &str,
+    whole_playlist: bool,
+    cancellation: &Cancellation,
+) -> Result<ResolvedLink, String> {
+    let url = url.trim();
+    if !(url.starts_with("https://") || url.starts_with("http://")) {
+        return Err("Enter a complete http:// or https:// media URL".to_owned());
+    }
+    let mut command = tools::command("yt-dlp", YT_DLP_ENV)?;
+    command.args([
+        "--ignore-config",
+        "--flat-playlist",
+        "--skip-download",
+        "--no-warnings",
+        if whole_playlist {
+            "--yes-playlist"
+        } else {
+            "--no-playlist"
+        },
+        "--playlist-end",
+        &PLAYLIST_LIMIT.to_string(),
+    ]);
+    if let Some(deno) = tools::resolve("deno", DENO_ENV) {
+        command
+            .arg("--js-runtimes")
+            .arg(format!("deno:{}", deno.display()));
+    }
+    command.args([
+        "--print",
+        "%(.{title,duration,webpage_url,url,playlist_title,playlist_count})j",
+        "--",
+        url,
+    ]);
+    let output = process::run_keeping(
+        &mut command,
+        None,
+        cancellation,
+        Duration::from_mins(2),
+        8 * 1024 * 1024,
+    )
+    .map_err(|error| format!("yt-dlp: {error}"))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(stderr
+            .lines()
+            .rev()
+            .find_map(|line| line.trim().strip_prefix("ERROR:"))
+            .map_or_else(|| command_failure("yt-dlp", &output), |line| line.trim().to_owned()));
+    }
+    parse_resolution(url, &String::from_utf8_lossy(&output.stdout))
+}
+
+fn parse_resolution(url: &str, stdout: &str) -> Result<ResolvedLink, String> {
+    let mut entries = Vec::new();
+    let mut playlist = None;
+    for line in stdout.lines().filter(|line| line.starts_with('{')) {
+        let value: serde_json::Value = serde_json::from_str(line)
+            .map_err(|error| format!("yt-dlp returned unreadable metadata: {error}"))?;
+        let text = |key: &str| {
+            value
+                .get(key)
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|text| !text.is_empty())
+                .map(str::to_owned)
+        };
+        let Some(entry_url) = text("webpage_url")
+            .or_else(|| text("url"))
+            .filter(|link| link.starts_with("https://") || link.starts_with("http://"))
+        else {
+            continue;
+        };
+        if value.get("playlist_count").is_some() || text("playlist_title").is_some() {
+            playlist.get_or_insert_with(|| PlaylistInfo {
+                title: text("playlist_title"),
+                total: value
+                    .get("playlist_count")
+                    .and_then(serde_json::Value::as_u64)
+                    .and_then(|count| usize::try_from(count).ok())
+                    .unwrap_or(0),
+            });
+        }
+        entries.push(LinkEntry {
+            url: entry_url,
+            title: text("title"),
+            duration: value
+                .get("duration")
+                .and_then(serde_json::Value::as_f64)
+                .filter(|seconds| seconds.is_finite() && *seconds > 0.0),
+        });
+    }
+    if entries.is_empty() {
+        return Err("No downloadable media was found at this link".to_owned());
+    }
+    if let Some(playlist) = &mut playlist {
+        playlist.total = playlist.total.max(entries.len());
+    }
+    let belongs_to_playlist = playlist.is_none() && names_a_playlist(url);
+    Ok(ResolvedLink {
+        entries,
+        playlist,
+        belongs_to_playlist,
+    })
+}
+
+/// Whether a link carries a playlist parameter, as YouTube watch links do.
+fn names_a_playlist(url: &str) -> bool {
+    url.split_once('?').is_some_and(|(_, query)| {
+        query
+            .split(['&', '#'])
+            .any(|pair| pair.strip_prefix("list=").is_some_and(|id| !id.is_empty()))
     })
 }
 
@@ -300,6 +466,42 @@ mod tests {
             "created during transcription"
         );
         assert_eq!(fs::read_to_string(output).unwrap(), "new transcript");
+    }
+
+    #[test]
+    fn a_playlist_expands_into_its_videos() {
+        let stdout = concat!(
+            r#"{"title": "One", "duration": 61, "webpage_url": "https://www.youtube.com/watch?v=a", "url": "https://www.youtube.com/watch?v=a", "playlist_title": "Talks", "playlist_count": 11}"#,
+            "\n",
+            r#"{"webpage_url": "https://www.youtube.com/watch?v=b", "url": "https://www.youtube.com/watch?v=b", "playlist_title": "Talks", "playlist_count": 11}"#,
+            "\n",
+        );
+        let link = parse_resolution("https://www.youtube.com/playlist?list=PL1", stdout).unwrap();
+        assert_eq!(
+            link.playlist,
+            Some(PlaylistInfo {
+                title: Some("Talks".to_owned()),
+                total: 11
+            })
+        );
+        assert!(!link.belongs_to_playlist);
+        assert_eq!(link.entries.len(), 2);
+        assert_eq!(link.entries[0].title.as_deref(), Some("One"));
+        assert_eq!(link.entries[0].duration, Some(61.0));
+        assert_eq!(link.entries[1].url, "https://www.youtube.com/watch?v=b");
+        assert_eq!(link.entries[1].title, None);
+    }
+
+    #[test]
+    fn a_video_in_a_playlist_stays_one_video() {
+        let stdout = r#"{"title": "Talk", "duration": 4342, "webpage_url": "https://www.youtube.com/watch?v=a"}"#;
+        let link =
+            parse_resolution("https://www.youtube.com/watch?v=a&list=PL1&index=2", stdout).unwrap();
+        assert_eq!(link.playlist, None);
+        assert!(link.belongs_to_playlist);
+        assert_eq!(link.entries.len(), 1);
+        assert!(!names_a_playlist("https://example.com/watch?v=a&playlist=1"));
+        assert!(parse_resolution("https://example.com", "").is_err());
     }
 
     #[test]
