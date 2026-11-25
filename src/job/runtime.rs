@@ -639,6 +639,80 @@ mod tests {
         }
     }
 
+    /// Runs two generated scripts in one Python namespace, as the Colab kernel
+    /// does, with stand-ins for torch and Whisper. Skipped without `python3`.
+    #[test]
+    fn later_sources_reuse_the_model_loaded_in_the_kernel() {
+        let Ok(python) = std::process::Command::new("python3")
+            .arg("--version")
+            .output()
+        else {
+            return;
+        };
+        if !python.status.success() {
+            return;
+        }
+        let directory = tempfile::tempdir().unwrap();
+        let path = |name: &str| directory.path().join(name).display().to_string();
+        let scripts: Vec<_> = (0..2)
+            .map(|index| {
+                std::fs::write(path(&format!("in-{index}.mp3")), "media").unwrap();
+                transcription_script(
+                    &path(&format!("in-{index}.mp3")),
+                    &path(&format!("out-{index}.txt")),
+                    WhisperModel::LargeV3Turbo,
+                    TranscriptionLanguage::DETECT,
+                )
+            })
+            .collect();
+        let harness = r#"
+import json, sys, types
+loads = []
+class Model:
+    def transcribe(self, path, language, fp16, verbose):
+        return {"text": " hola " + path.rsplit("/", 1)[-1] + " ", "language": "es"}
+whisper = types.ModuleType("whisper")
+whisper.load_model = lambda name, device: loads.append(name) or Model()
+torch = types.ModuleType("torch")
+torch.cuda = types.SimpleNamespace(is_available=lambda: True, get_device_name=lambda index: "T4")
+sys.modules.update(whisper=whisper, torch=torch)
+kernel = {}
+for script in json.loads(sys.stdin.read()):
+    exec(script, kernel)
+print("LOADS=" + ",".join(loads))
+"#;
+        let mut child = std::process::Command::new("python3")
+            .args(["-I", "-c", harness])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        std::io::Write::write_all(
+            child.stdin.as_mut().unwrap(),
+            serde_json::to_string(&scripts).unwrap().as_bytes(),
+        )
+        .unwrap();
+        let output = child.wait_with_output().unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success(), "{stdout}");
+        assert!(stdout.contains("LOADS=large-v3-turbo\n"), "{stdout}");
+        assert!(
+            stdout.contains("Reusing loaded model: large-v3-turbo"),
+            "{stdout}"
+        );
+        assert_eq!(
+            language_report(&stdout, TranscriptionLanguage::DETECT).as_deref(),
+            Some("Detected language: es")
+        );
+        for index in 0..2 {
+            assert!(!directory.path().join(format!("in-{index}.mp3")).exists());
+            assert_eq!(
+                std::fs::read_to_string(path(&format!("out-{index}.txt"))).unwrap(),
+                format!("hola in-{index}.mp3\n")
+            );
+        }
+    }
+
     #[test]
     fn the_script_passes_the_chosen_language_to_whisper() {
         let fixed = transcription_script(
