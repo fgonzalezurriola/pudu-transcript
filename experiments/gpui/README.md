@@ -19,6 +19,14 @@ Everything added to the queue is transcribed on **one** Colab runtime. The runne
 - **Afterwards**: open each transcript or its folder, retry failed items one by one or all at once, and clear finished items. Errors hide the sidecar command line; the item's details keep the full log. A runtime warning offers to copy the command it asks you to run.
 - The window follows the system's light or dark appearance. `PUDU_TRANSCRIPT_THEME=light` or `dark` forces one. English and Spanish switch from the title bar. Below 860 px the panels stack.
 
+![A running queue: two files done, a playlist video transcribing while the next one downloads](screenshots/queue-running.png)
+
+| Spanish, with a failed upload, an unreadable link and a cleanup warning | A public YouTube playlist with private videos | Stacked layout in light mode |
+| --- | --- | --- |
+| ![](screenshots/queue-failures-es.png) | ![](screenshots/playlist-private-videos.png) | ![](screenshots/narrow-light-es.png) |
+
+The screenshots come from `ui_review.py` with offline sidecars, except the playlist, which used the real yt-dlp.
+
 The CLI shares the runner. `pudu-transcript transcribe a.mp3 b.m4a URL…` queues several sources, and `--playlist` expands playlist links. Without `--playlist`, a playlist link exits with code 2 and reports its size.
 
 ## Results
