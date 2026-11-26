@@ -8,6 +8,7 @@ keyboard and the virtual pointer, and saves screenshots to the output folder.
 import argparse
 from pathlib import Path
 import shutil
+import subprocess
 import sys
 import tempfile
 from time import sleep
@@ -22,6 +23,8 @@ default_floating_border pixel 0
 focus_follows_mouse no
 seat seat0 fallback true
 for_window [app_id="^pudu-transcript(-gpui)?$"] floating enable, resize set width {window_width} px height {window_height} px, move position 0 0
+for_window [app_id="^xdg-desktop-portal-gtk$"] floating enable, resize set width 760 px height 560 px, move position 260 170
+for_window [app_id="^org.gnome.Nautilus$"] floating enable, resize set width 560 px height {height} px, move position 720 0
 """
 
 
@@ -154,7 +157,88 @@ def scenario_live_links(display, binary, work, out, args):
         shot(display, out, "live-links")
 
 
+def private_bus(display, root):
+    """A session bus for the review, so portals and file managers it starts
+    draw in the headless compositor instead of the person's desktop."""
+    home = root / "home"
+    portals = home / ".config" / "xdg-desktop-portal"
+    portals.mkdir(parents=True)
+    (portals / "portals.conf").write_text("[preferred]\ndefault=gtk\n")
+    environment = display.env | {
+        "HOME": str(home),
+        "XDG_CONFIG_HOME": str(home / ".config"),
+        "XDG_DATA_HOME": str(home / ".local/share"),
+        "XDG_CACHE_HOME": str(home / ".cache"),
+        "XDG_STATE_HOME": str(home / ".local/state"),
+        "XDG_CURRENT_DESKTOP": "pudu-review",
+        "GTK_THEME": "Adwaita",
+    }
+    environment.pop("DBUS_SESSION_BUS_ADDRESS", None)
+    bus = subprocess.Popen(
+        ["dbus-daemon", "--session", "--nofork", "--print-address=1"],
+        env=environment, stdout=subprocess.PIPE, text=True,
+    )
+    address = bus.stdout.readline().strip()
+    display.env["DBUS_SESSION_BUS_ADDRESS"] = address
+    return bus, environment | {"DBUS_SESSION_BUS_ADDRESS": address}
+
+
+def scenario_native(display, binary, work, out, args):
+    """The portal's file chooser and a drag from Nautilus, in a 1280x900 session."""
+    work.mkdir()
+    files = media(work, "elegido en el diálogo.mp3", "arrastrado 1.m4a", "arrastrado 2.mp4")
+    bus, environment = args.bus
+    with display.launch(binary, work) as (app, _):
+        sleep(3)
+        display.command('[app_id="pudu-transcript"] resize set width 720 px height 900 px, move position 0 0')
+        key(display, "-M", "ctrl", "-k", "o", "-m", "ctrl")
+        sleep(3)
+        shot(display, out, "native-chooser")
+        key(display, "-M", "ctrl", "-k", "l", "-m", "ctrl")
+        key(display, "-d", "4", files[0])
+        sleep(0.5)
+        # The dialog is centered at 260,170 by the Sway rule; press Open.
+        display.click((971, 192))
+        sleep(1.5)
+        shot(display, out, "native-chosen")
+        subprocess.run(
+            ["gsettings", "set", "org.gnome.nautilus.preferences", "default-folder-viewer", "list-view"],
+            env=environment, check=False,
+        )
+        nautilus = subprocess.Popen(
+            ["nautilus", "--new-window", str(Path(files[1]).parent)],
+            env=environment, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+        try:
+            sleep(4)
+            # The list view sorts by name: "arrastrado 1", "arrastrado 2",
+            # then the file already queued. Select the first two rows.
+            x, y = 850, 126
+            display.click((x, y))
+            sleep(0.4)
+            key(display, "-M", "shift", "-k", "Down", "-m", "shift")
+            sleep(0.5)
+            shot(display, out, "native-nautilus")
+            display.mouse("p", (x, y))
+            target = (360, 300)
+            for step in range(1, 21):
+                display.mouse("m", (x + step * (target[0] - x) // 20, y + step * (target[1] - y) // 20))
+                sleep(0.03)
+            # GPUI reads the offered paths when the drag enters; the next
+            # motion event draws the drop target.
+            sleep(0.4)
+            display.mouse("m", (target[0] + 4, target[1] + 2))
+            sleep(0.4)
+            shot(display, out, "native-dragging")
+            display.mouse("r", target)
+            sleep(1.5)
+            shot(display, out, "native-dropped")
+        finally:
+            nautilus.terminate()
+
+
 SCENARIOS = {
+    "native": scenario_native,
     "live-links": scenario_live_links,
     "empty": scenario_empty,
     "queue": scenario_queue,
@@ -190,10 +274,12 @@ def main():
     # Wayland socket paths are limited to 108 bytes, so keep the session short.
     root = Path(tempfile.mkdtemp(prefix="pudu-ui-"))
     display = Display(root, args.sway, args.pointer.resolve(), args.drm, args.gpu_driver)
+    args.bus = private_bus(display, root)
     try:
         for name in args.scenarios:
             SCENARIOS[name](display, args.binary.resolve(), root / name, out, args)
     finally:
+        args.bus[0].terminate()
         display.close()
         if args.keep_session:
             print(root)

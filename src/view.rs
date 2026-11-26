@@ -1299,9 +1299,7 @@ impl Pudu {
                         .gap_3()
                         .child(
                             div().h_flex().gap_2().min_w_0().child(status).child(
-                                div()
-                                    .min_w_0()
-                                    .truncate()
+                                one_line(div().min_w_0())
                                     .text_sm()
                                     .font_weight(FontWeight::MEDIUM)
                                     .child(headline),
@@ -1477,15 +1475,13 @@ impl Pudu {
                             .flex_1()
                             .min_w_0()
                             .child(
-                                div()
-                                    .truncate()
+                                one_line(div())
                                     .text_sm()
                                     .font_weight(FontWeight::MEDIUM)
                                     .child(item.title()),
                             )
                             .child(
-                                div()
-                                    .truncate()
+                                one_line(div())
                                     .text_xs()
                                     .text_color(palette.muted)
                                     .child(subtitle),
@@ -1847,6 +1843,13 @@ impl Pudu {
                 )
             })
     }
+}
+
+/// One line that ends in "…" when it does not fit. GPUI 0.2.2 keeps the first
+/// measurement of unwrapped text, so `truncate()` shows a clipped full line in
+/// flex rows. A one-line clamp is measured again once the width is known.
+fn one_line(element: Div) -> Div {
+    element.overflow_hidden().text_ellipsis().line_clamp(1)
 }
 
 fn icon(glyph: Glyph) -> Icon {
