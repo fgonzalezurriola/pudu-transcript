@@ -574,10 +574,10 @@ impl Render for Pudu {
                 .p_5()
                 .child(
                     div()
-                        .id("compose")
+                        .v_flex()
                         .w(px(388.))
                         .flex_shrink_0()
-                        .overflow_y_scroll()
+                        .min_h_0()
                         .child(self.compose(cx)),
                 )
                 .child(
@@ -742,17 +742,23 @@ impl Pudu {
         let missing =
             !(self.capabilities.colab && self.capabilities.yt_dlp && self.capabilities.deno);
 
-        card(palette)
+        // On a short window the fields scroll and the start button stays
+        // in view at the bottom of the card.
+        let fields = div()
+            .id("compose-fields")
+            .v_flex()
             .gap_3()
-            .p_4()
+            .flex_shrink()
+            .min_h_0()
+            .overflow_y_scroll()
             .child(heading(self.t("q-add-media")))
             .child(self.tabs(cx))
             .child(match self.tab {
                 Tab::Files => self.dropzone(cx),
                 Tab::Links => self.links_box(cx),
             })
-            .when_some(self.notice.clone(), |card, notice| {
-                card.child(
+            .when_some(self.notice.clone(), |fields, notice| {
+                fields.child(
                     div()
                         .h_flex()
                         .gap_2()
@@ -763,10 +769,16 @@ impl Pudu {
                 )
             })
             .child(div().my_1().h(px(1.)).bg(palette.border))
-            .child(self.options(running, cx))
+            .child(self.options(running, cx));
+        card(palette)
+            .gap_3()
+            .p_4()
+            .min_h_0()
+            .child(fields)
             .child(
                 div()
                     .v_flex()
+                    .flex_shrink_0()
                     .gap_2()
                     .child(
                         Button::new("start")
