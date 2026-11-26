@@ -140,9 +140,7 @@ impl JobEvent {
     pub const fn is_terminal(&self) -> bool {
         matches!(
             self,
-            Self::Stage(Stage::Complete | Stage::Failed)
-                | Self::Finished(_)
-                | Self::Cancelled
+            Self::Stage(Stage::Complete | Stage::Failed) | Self::Finished(_) | Self::Cancelled
         )
     }
 }

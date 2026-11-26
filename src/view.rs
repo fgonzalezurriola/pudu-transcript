@@ -10,9 +10,9 @@ use std::thread;
 use futures_channel::{mpsc, oneshot};
 use futures_util::StreamExt as _;
 use gpui::{
-    AnyElement, ClipboardItem, Context, Div, ElementId, Entity, ExternalPaths, FocusHandle,
-    FontWeight, HighlightStyle, Hsla, MouseButton, SharedString, StyledText, Subscription, Window,
-    actions, div, prelude::*, px, relative,
+    AnyElement, ClipboardItem, Context, Div, DragMoveEvent, ElementId, Entity, ExternalPaths,
+    FocusHandle, FontWeight, HighlightStyle, Hsla, MouseButton, SharedString, StyledText,
+    Subscription, Window, actions, div, prelude::*, px, relative,
 };
 use gpui_component::{
     Disableable, Icon, IconNamed, IndexPath, Sizable, StyledExt, TitleBar,
@@ -152,6 +152,7 @@ pub struct Pudu {
     focus: FocusHandle,
     choosing_files: bool,
     close_when_done: bool,
+    drop_hover: bool,
     expanded: HashSet<ItemId>,
     hovered: Option<ItemId>,
     activity_open: bool,
@@ -207,6 +208,7 @@ impl Pudu {
             focus,
             choosing_files: false,
             close_when_done: false,
+            drop_hover: false,
             expanded: HashSet::new(),
             hovered: None,
             activity_open: false,
@@ -851,6 +853,18 @@ impl Pudu {
             .drag_over::<ExternalPaths>(move |style, _, _, _| {
                 style.border_color(palette.accent).bg(palette.accent_soft)
             })
+            // GPUI 0.2.2 redraws drag-over styles only after a frame painted
+            // during a drag, and nothing repaints when files enter from
+            // another app. Repaint when the pointer crosses the drop zone.
+            .on_drag_move(
+                cx.listener(|view, event: &DragMoveEvent<ExternalPaths>, _, cx| {
+                    let over = event.bounds.contains(&event.event.position);
+                    if view.drop_hover != over {
+                        view.drop_hover = over;
+                        cx.notify();
+                    }
+                }),
+            )
             .child(
                 div()
                     .size(px(40.))

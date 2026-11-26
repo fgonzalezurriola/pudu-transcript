@@ -399,8 +399,8 @@ fn downloads_folder(home: &Path) -> PathBuf {
         return fallback;
     }
     let configured = std::env::var("XDG_DOWNLOAD_DIR").ok().or_else(|| {
-        let config = std::env::var_os("XDG_CONFIG_HOME")
-            .map_or_else(|| home.join(".config"), PathBuf::from);
+        let config =
+            std::env::var_os("XDG_CONFIG_HOME").map_or_else(|| home.join(".config"), PathBuf::from);
         fs::read_to_string(config.join("user-dirs.dirs"))
             .ok()
             .and_then(|dirs| user_dirs_download(&dirs))

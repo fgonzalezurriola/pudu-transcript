@@ -239,6 +239,19 @@ def scenario_native(display, binary, work, out, args):
             display.mouse("r", target)
             sleep(1.5)
             shot(display, out, "native-dropped")
+            # Drag over the drop zone and back out: the highlight must clear.
+            display.mouse("p", (x, 230))
+            for step in range(1, 21):
+                display.mouse("m", (x + step * (target[0] - x) // 20, 230 + step * (target[1] - 230) // 20))
+                sleep(0.03)
+            sleep(0.6)
+            for step in range(1, 11):
+                display.mouse("m", (target[0], target[1] + step * 30))
+                sleep(0.03)
+            sleep(0.6)
+            shot(display, out, "native-drag-left")
+            display.mouse("r", (1000, 600))
+            sleep(0.6)
         finally:
             nautilus.terminate()
 

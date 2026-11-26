@@ -126,7 +126,7 @@ On 2026-11-26 the same command completed. `transcribe --json uno.mp3 dos.m4a` go
 
 The same day, `ui_review.py live-colab` drove the release build through the window with the real sidecars: a Spanish recording and the 19-second YouTube video "Me at the zoo", with the spoken language set to *Detect automatically*. The first attempt failed in `allocating` after both 150-second assign requests timed out, and Colab then assigned an unnamed T4 late. With 300-second requests, the next attempt's first request was answered after 195 seconds. Both transcripts were saved, the Spanish one in Spanish and the English one in English, and `colab sessions` listed nothing afterwards. The issue file records the five live allocations.
 
-The `native` scenario runs a private session bus with `xdg-desktop-portal-gtk`: Ctrl+O opens the portal's GTK file chooser, which queues the chosen file, and dragging two files from Nautilus onto the window queues both. The drop zone does not highlight while files are dragged over it under Sway.
+The `native` scenario runs a private session bus with `xdg-desktop-portal-gtk`: Ctrl+O opens the portal's GTK file chooser, which queues the chosen file, and dragging two files from Nautilus onto the window queues both. The drop zone highlights while files are dragged over it and clears when they leave. GPUI 0.2.2 only repaints drag-over styles after a frame painted during a drag, so the view repaints when an external drag crosses the zone.
 
 The fake `colab` covers the kernel restart and the per-source remote names. A test runs two generated transcription scripts in one Python namespace, as the Colab kernel does, with stand-ins for torch and Whisper: the model loads once and each remote input is deleted.
 
