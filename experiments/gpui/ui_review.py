@@ -291,7 +291,30 @@ def scenario_live_colab(display, binary, work, out, args):
             print(f"{path.name}: {path.read_text().strip()[:300]}", flush=True)
 
 
+def scenario_close(display, binary, work, out, args):
+    """Closing the window during a run cancels it, releases the runtime and
+    then closes the window."""
+    work.mkdir()
+    files = media(work, "larga.mp3", "otra.mp3")
+    with display.launch(
+        binary, work, *files, PUDU_BENCH_JOB_SECONDS="30", PUDU_BENCH_STOP_SECONDS="3",
+    ) as (app, _):
+        sleep(1.2)
+        key(display, "-M", "ctrl", "-k", "Return", "-m", "ctrl")
+        wait_for(display, lambda: (work / "transcribing").exists())
+        sleep(0.5)
+        display.command('[app_id="pudu-transcript"] kill')
+        sleep(1)
+        shot(display, out, "close-releasing")
+        code = app.wait(timeout=60)
+        calls = (work / "calls").read_text()
+        print(f"exit {code}; stops: {calls.count('colab stop')}", flush=True)
+        if code != 0 or calls.count("colab stop") != 1:
+            raise RuntimeError(f"Unexpected close: exit {code}\n{calls}")
+
+
 SCENARIOS = {
+    "close": scenario_close,
     "live-colab": scenario_live_colab,
     "native": scenario_native,
     "live-links": scenario_live_links,

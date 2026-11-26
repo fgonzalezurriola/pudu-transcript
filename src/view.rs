@@ -1238,7 +1238,8 @@ impl Pudu {
             )
         };
         let mut details = Vec::new();
-        if running {
+        // While cancelling, skipped items would count as done.
+        if running && !self.queue.is_cancelling() {
             details.push(fill(
                 self.t("q-summary-running"),
                 &[

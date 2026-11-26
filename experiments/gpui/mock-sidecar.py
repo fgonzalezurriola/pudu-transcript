@@ -57,7 +57,9 @@ elif tool == "colab":
             print("PUDU_TRANSCRIPT_LANGUAGE=es")
     elif operation == "download":
         Path(args[-1]).write_text("Benchmark transcript.\n")
-    elif operation == "stop" and os.environ.get("PUDU_BENCH_STOP_FAIL") == "1":
-        sys.exit("fixture cannot release the session")
+    elif operation == "stop":
+        time.sleep(float(os.environ.get("PUDU_BENCH_STOP_SECONDS", "0")))
+        if os.environ.get("PUDU_BENCH_STOP_FAIL") == "1":
+            sys.exit("fixture cannot release the session")
 elif tool == "xdg-open":
     assert Path(args[0]).read_text() == "Benchmark transcript.\n"
