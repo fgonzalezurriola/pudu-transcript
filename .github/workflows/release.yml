@@ -35,11 +35,12 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install --yes \
-            libwebkit2gtk-4.1-dev \
-            libxdo-dev \
-            libssl-dev \
-            libayatana-appindicator3-dev \
-            librsvg2-dev \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev \
+            libxcb1-dev \
+            libwayland-dev \
+            libfontconfig-dev \
+            libfreetype-dev \
             libarchive-tools
 
       - name: Cache Cargo files

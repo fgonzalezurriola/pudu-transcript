@@ -16,10 +16,6 @@ pub fn open(path: &Path) -> Result<(), String> {
 }
 
 /// Open the folder that contains a file in the system's file manager.
-#[allow(
-    dead_code,
-    reason = "Only the GPUI frontend shows transcripts in their folder"
-)]
 pub fn reveal(path: &Path) -> Result<(), String> {
     #[cfg(windows)]
     let path = std::path::absolute(path).map_err(|error| error.to_string())?;
@@ -43,6 +39,8 @@ fn launch(path: &Path) -> Result<(), String> {
             "Start-Process -FilePath $env:PUDU_TRANSCRIPT_DOCUMENT -ErrorAction Stop",
         ]);
         command.env("PUDU_TRANSCRIPT_DOCUMENT", path);
+        // The app has no console, so keep PowerShell from opening one.
+        std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000);
         command
     };
     #[cfg(target_os = "macos")]

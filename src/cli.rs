@@ -540,7 +540,7 @@ const fn exit_code(event: &JobEvent) -> Option<u8> {
 fn event_json(event: &JobEvent) -> Option<Value> {
     Some(match event {
         // The `finished` event carries the terminal status.
-        JobEvent::Stage(Stage::Complete | Stage::Failed | Stage::Cancelled) => return None,
+        JobEvent::Stage(Stage::Complete | Stage::Failed) => return None,
         JobEvent::Stage(stage) => json!({
             "event": "stage",
             "stage": stage_identifier(*stage),
@@ -572,8 +572,7 @@ fn event_json(event: &JobEvent) -> Option<Value> {
 fn print_event(event: &JobEvent) {
     match event {
         // The runtime also logs the estimate as a readable line.
-        JobEvent::Stage(Stage::Complete | Stage::Failed | Stage::Cancelled)
-        | JobEvent::Estimate(_) => {}
+        JobEvent::Stage(Stage::Complete | Stage::Failed) | JobEvent::Estimate(_) => {}
         JobEvent::Stage(stage) => {
             eprintln!("[{:>3}%] {}", stage.progress(), stage_label(*stage));
         }
@@ -590,7 +589,6 @@ fn print_event(event: &JobEvent) {
 
 const fn stage_identifier(stage: Stage) -> &'static str {
     match stage {
-        Stage::Queued => "queued",
         Stage::DownloadingSource => "downloading_source",
         Stage::Allocating => "allocating",
         Stage::Uploading => "uploading",
@@ -600,13 +598,11 @@ const fn stage_identifier(stage: Stage) -> &'static str {
         Stage::CleaningUp => "cleaning_up",
         Stage::Complete => "complete",
         Stage::Failed => "failed",
-        Stage::Cancelled => "cancelled",
     }
 }
 
 const fn stage_label(stage: Stage) -> &'static str {
     match stage {
-        Stage::Queued => "Queued",
         Stage::DownloadingSource => "Downloading the source with yt-dlp",
         Stage::Allocating => "Allocating a Colab T4 runtime",
         Stage::Uploading => "Uploading media",
@@ -616,7 +612,6 @@ const fn stage_label(stage: Stage) -> &'static str {
         Stage::CleaningUp => "Releasing the Colab runtime",
         Stage::Complete => "Complete",
         Stage::Failed => "Failed",
-        Stage::Cancelled => "Cancelled",
     }
 }
 

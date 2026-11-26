@@ -522,7 +522,7 @@ impl Queue {
         let title = item.title();
         let mut log = None;
         match event {
-            JobEvent::Stage(Stage::Complete | Stage::Failed | Stage::Cancelled) => {}
+            JobEvent::Stage(Stage::Complete | Stage::Failed) => {}
             JobEvent::Stage(stage) => {
                 if !matches!(item.state, State::Skipping | State::Skipped) {
                     item.state = State::Working(stage);

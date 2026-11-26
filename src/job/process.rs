@@ -26,7 +26,6 @@ impl Cancellation {
             .any(|flag| flag.load(Ordering::SeqCst))
     }
     /// A token that can be cancelled on its own and follows this one.
-    #[allow(dead_code, reason = "Only the GPUI frontend skips single sources")]
     pub fn child(&self) -> Self {
         Self::default().joined(self)
     }

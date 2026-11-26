@@ -1,13 +1,13 @@
-# Pudu Transcript with GPUI
+# From Dioxus to GPUI
 
-The GPUI desktop app is on `experiment/gpui`, based on `7920855`. It uses Zed's GPUI 0.2.2 and GPUI Component 0.5.1, which supplies the links box, language selector, buttons and window controls. The job runner, CLI, localization, and language options are shared with Dioxus under `src/`.
+Pudu Transcript 0.4 replaced its Dioxus desktop app with one built on Zed's GPUI 0.2.2 and GPUI Component 0.5.1, which supplies the links box, language selector, buttons and window controls. The app's source is now under the repository's `src/`. This folder keeps the benchmark that compared the two frontends, its results, and the scripts that drive the app in a private Sway session.
+
+The GPUI version was built on the `experiment/gpui` branch from `7920855`, the 0.3.0 release. Measurements below name the Dioxus build of 0.3.0 and the GPUI builds of that branch.
 
 ```sh
-cargo run --release --locked --manifest-path experiments/gpui/Cargo.toml
-cargo run --release --locked --manifest-path experiments/gpui/Cargo.toml -- ~/audio/*.m4a
+cargo run --release --locked
+cargo run --release --locked -- ~/audio/*.m4a   # files passed here start in the queue
 ```
-
-Files passed on the command line start in the queue. Dioxus runs with `cargo run --release --locked` at the repository root. The separate manifests let Cargo resolve the frontends independently. GPUI 0.2.2 pins `cocoa` to 0.26.0, while Dioxus's dependency tree requires 0.26.1. Keep the experiment's lockfile when building. The `xattr` version used by GPUI's dependency tree also needs the older `libc` in this lockfile.
 
 ## The queue
 
@@ -73,11 +73,14 @@ Eight more launches per frontend used the bundled Colab CLI, yt-dlp and Deno fro
 
 ## Reproduce the Linux benchmark
 
-Build both release binaries with the same toolchain.
+Build both release binaries with the same toolchain: Dioxus from the `v0.3.0` tag, and GPUI from this checkout. The tables' "standard release" GPUI build used `opt-level = 3` without LTO; the repository's release profile is now the size profile described below, so override it to repeat that build.
 
 ```sh
-cargo build --release --locked
-CARGO_TARGET_DIR=target/gpui cargo build --release --locked --manifest-path experiments/gpui/Cargo.toml
+git worktree add target/dioxus v0.3.0
+cargo build --release --locked --manifest-path target/dioxus/Cargo.toml
+CARGO_TARGET_DIR=target/gpui cargo build --release --locked \
+  --config 'profile.release.opt-level=3' --config 'profile.release.lto=false' \
+  --config 'profile.release.codegen-units=16' --config 'profile.release.strip="none"'
 ```
 
 Install or provide Sway, `grim`, Python 3 with Pillow and psutil, `strip`, a C compiler and the Wayland development tools. The smoke test also uses `wtype`. Build the virtual pointer against the pinned [wlr-virtual-pointer protocol](https://github.com/swaywm/wlr-protocols/blob/b010a03648b88d143236de193bddbfea0c08bc84/unstable/wlr-virtual-pointer-unstable-v1.xml).
@@ -89,8 +92,8 @@ wayland-scanner private-code target/virtual-pointer.xml target/virtual-pointer.c
 cc -O2 -Wall -Wextra -Werror -Itarget experiments/gpui/bench-pointer.c \
   target/virtual-pointer.c -lwayland-client -o target/bench-pointer
 
-python experiments/gpui/benchmark.py target/release/pudu-transcript \
-  target/gpui/release/pudu-transcript-gpui --samples 20 --clicks 20 \
+python experiments/gpui/benchmark.py target/dioxus/target/release/pudu-transcript \
+  target/gpui/release/pudu-transcript --samples 20 --clicks 20 \
   --drm /dev/dri/renderD129 --gpu-driver /usr/share/vulkan/icd.d/radeon_icd.json \
   --output target/benchmark-results.json
 ```
@@ -107,23 +110,25 @@ The script starts a private Sway headless session at 1280×900 and centers each 
 
 ## Functional checks
 
-The GPUI suite has 49 Rust tests and the Dioxus suite 39; both include the shared job runner. Fakes cover the queue runner: one allocation and one release for several sources, preparing the next source during a transcription, a failed source that does not stop the queue, a runtime failure that fails every unfinished source, skipping one source, and cancelling the queue. A fake `colab` script runs a two-source queue through the real Colab adapter and checks for one `new`, one `install`, two `upload` and one `stop`. The desktop queue's state has its own tests, as do link resolution and the CLI arguments.
+The suite has 46 Rust tests. Fakes cover the queue runner: one allocation and one release for several sources, preparing the next source during a transcription, a failed source that does not stop the queue, a runtime failure that fails every unfinished source, skipping one source, and cancelling the queue. A fake `colab` script runs a two-source queue through the real Colab adapter and checks for one `new`, one `install`, two `upload` and one `stop`. The desktop queue's state has its own tests, as do link resolution and the CLI arguments.
 
 `ui_review.py` starts a private Sway session with the mock sidecars, drives the release build with the keyboard, and saves screenshots. Its scenarios cover the empty window, files passed on the command line, typed links and a playlist, a full run, Spanish with a failed upload, an unreadable link and a runtime that cannot be released, Ctrl+V of a copied file and of text with links, and the stacked layout in light mode.
 
 ```sh
-python experiments/gpui/ui_review.py experiments/gpui/target/release/pudu-transcript-gpui \
+python experiments/gpui/ui_review.py target/release/pudu-transcript \
   target/ui-shots empty queue failures paste --size 1040x720 \
   --drm /dev/dri/renderD129 --gpu-driver /usr/share/vulkan/icd.d/radeon_icd.json
 ```
 
-Two live two-source queues on 2026-11-25 reached Colab but never got a T4. Each ended in `allocating` after about 5 minutes 15 seconds with "Timed out waiting for Colab to confirm a T4 runtime". The queue gave both sources that error, made one named stop attempt, and warned the person to inspect active sessions. After the second run Colab assigned an unnamed T4 late; it was released by hand, as described in [`.scratch/colab-gpu-allocation/issues/02-late-assignment-leaves-an-unnamed-runtime.md`](../../.scratch/colab-gpu-allocation/issues/02-late-assignment-leaves-an-unnamed-runtime.md). A live transcription on a shared runtime is therefore still unverified. The fake `colab` covers the kernel restart and the per-source remote names. A test runs two generated transcription scripts in one Python namespace, as the Colab kernel does, with stand-ins for torch and Whisper: the model loads once and each remote input is deleted.
+Two live two-source queues on 2026-11-25 reached Colab but never got a T4. Each ended in `allocating` after about 5 minutes 15 seconds with "Timed out waiting for Colab to confirm a T4 runtime". The queue gave both sources that error, made one named stop attempt, and warned the person to inspect active sessions. After the second run Colab assigned an unnamed T4 late; it was released by hand, as described in [`.scratch/colab-gpu-allocation/issues/02-late-assignment-leaves-an-unnamed-runtime.md`](../../.scratch/colab-gpu-allocation/issues/02-late-assignment-leaves-an-unnamed-runtime.md).
 
-Dropping files from a real file manager, the native file chooser, and the macOS package remain unverified. `cargo xwin check --target x86_64-pc-windows-msvc` passes for the GPUI crate in the debug profile. The release profile needs `fxc.exe` to compile GPUI's DirectX shaders, so no Windows binary was built or run.
+On 2026-11-26 the same command completed. `transcribe --json uno.mp3 dos.m4a` got a T4 from the Colab CLI's retried assign request, 2 minutes 40 seconds after the first one stalled, installed Whisper once, uploaded and transcribed both files on the same runtime, saved two transcripts, and released the session in about four minutes in total; `colab sessions` then listed no session. The second source's events skipped `allocating` and `installing`. The fake `colab` covers the kernel restart and the per-source remote names. A test runs two generated transcription scripts in one Python namespace, as the Colab kernel does, with stand-ins for torch and Whisper: the model loads once and each remote input is deleted.
+
+The `Desktop checks` workflow builds the release app on Windows and macOS, opens its window and uploads a screenshot.
 
 ## Size-optimized GPUI build
 
-The experimental crate provides a `release-small` profile. It uses `opt-level = "s"`, full LTO, one codegen unit and symbol stripping. The build trades a longer link for code size while retaining PIE and panic unwinding. [Cargo profile settings](https://doc.rust-lang.org/cargo/reference/profiles.html).
+The repository's release profile is the size profile measured here, called `release-small` during the experiment. It uses `opt-level = "s"`, full LTO, one codegen unit and symbol stripping. The build trades a longer link for code size while retaining PIE and panic unwinding. [Cargo profile settings](https://doc.rust-lang.org/cargo/reference/profiles.html).
 
 | GPUI build on Linux x86-64 | Executable | Executable with gzip |
 | --- | ---: | ---: |
@@ -138,19 +143,11 @@ With the same Colab CLI, yt-dlp and Deno in a Linux `.tar.gz` payload, the resul
 
 In eight paired launches per profile, visible startup medians were 321 ms for standard release and 325 ms for the compact build. Median source switching was 30 ms across 160 clicks per profile. The median within-pair reduction in idle PSS was 6.4 MiB. The launch sample is too small to judge outliers. Both builds passed the simulated desktop job checks with the same GPUI view and compositor settings. [Raw data](benchmark-size-profile.json).
 
-Build it alongside the normal `release` profile to compare them.
+Build it with `cargo build --release --locked`, next to the standard build from the benchmark section. Use the same benchmark setup and pass `--gpui-baseline` so both binaries are exercised with the GPUI layout.
 
 ```sh
-CARGO_TARGET_DIR=target/gpui-small cargo build --profile release-small --locked \
-  --manifest-path experiments/gpui/Cargo.toml
-target/gpui-small/release-small/pudu-transcript-gpui
-```
-
-Use the same benchmark setup as above and pass `--gpui-baseline` so both binaries are exercised with the GPUI layout.
-
-```sh
-python experiments/gpui/benchmark.py target/gpui/release/pudu-transcript-gpui \
-  target/gpui-small/release-small/pudu-transcript-gpui --gpui-baseline \
+python experiments/gpui/benchmark.py target/gpui/release/pudu-transcript \
+  target/release/pudu-transcript --gpui-baseline \
   --samples 8 --clicks 20 --drm /dev/dri/renderD129 \
   --gpu-driver /usr/share/vulkan/icd.d/radeon_icd.json \
   --output target/benchmark-size-profile.json

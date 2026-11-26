@@ -2055,8 +2055,8 @@ mod tests {
     #[test]
     fn every_queue_message_exists_in_both_catalogs() {
         let catalogs = [
-            include_str!("../../../assets/i18n/en-US.ftl"),
-            include_str!("../../../assets/i18n/es-ES.ftl"),
+            include_str!("../assets/i18n/en-US.ftl"),
+            include_str!("../assets/i18n/es-ES.ftl"),
         ];
         let source = include_str!("view.rs");
         let keys: Vec<_> = source

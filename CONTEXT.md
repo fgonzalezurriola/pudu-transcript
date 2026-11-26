@@ -12,7 +12,7 @@ The Rust application is the current source of truth for product behavior. `trans
 
 ### Pudu Transcript
 
-The desktop application and user-facing product. Pudu Transcript is implemented with Dioxus, with a GPUI version under `experiments/gpui` that adds the queue. Both keep all UI state in memory.
+The desktop application and user-facing product. Pudu Transcript is implemented with GPUI and GPUI Component and keeps all UI state in memory. Versions up to 0.3 used Dioxus; `experiments/gpui/README.md` records the benchmark that led to the change.
 
 ### Command-line interface
 
@@ -30,7 +30,7 @@ An ordered list of sources whose transcription jobs share one disposable runtime
 
 Each source keeps its own outcome. A source that fails or is skipped does not stop the queue. A runtime that cannot be allocated or prepared fails every source that has not finished. Cancelling the queue cancels every unfinished source and releases the runtime once.
 
-`job::run` is a queue of one source whose terminal events are reported after cleanup. The GPUI desktop app and `pudu-transcript transcribe` with several sources use queues. Do not call a queue a batch.
+`job::run` is a queue of one source whose terminal events are reported after cleanup. The desktop app and `pudu-transcript transcribe` with several sources use queues. Do not call a queue a batch.
 
 ### Source
 
@@ -43,7 +43,7 @@ A URL source is one video, not a playlist, live stream, or authenticated/private
 
 ### Link resolution
 
-Reading a link's metadata with yt-dlp, without downloading it, through `job::resolve_link`. A playlist link resolves to its first 200 videos with their titles and durations. A link to one video that also names a playlist, such as a YouTube watch link with `list=`, resolves to that video unless the whole playlist is requested. A playlist lists private and removed videos without a title; the GPUI app resolves each untitled video on its own and marks those it cannot read before the run.
+Reading a link's metadata with yt-dlp, without downloading it, through `job::resolve_link`. A playlist link resolves to its first 200 videos with their titles and durations. A link to one video that also names a playlist, such as a YouTube watch link with `list=`, resolves to that video unless the whole playlist is requested. A playlist lists private and removed videos without a title; the desktop app resolves each untitled video on its own and marks those it cannot read before the run.
 
 ### Prepared input
 
@@ -181,8 +181,8 @@ URL ingestion deliberately applies these restrictions:
 - Media is uploaded to a temporary Google Colab session for processing.
 - The UI warns users not to submit sensitive, confidential, or personal media.
 - Colab authentication is a one-time external CLI operation performed with `colab whoami`.
-- A running job disables language and model changes. The GPUI app accepts new sources during a run; they wait for the next run.
-- Only the latest eight activity log entries are shown in the compact log view.
+- A running queue disables language and model changes. The desktop app accepts new sources during a run; they wait for the next run.
+- The collapsible activity log keeps the latest 200 entries.
 - Missing required tools prevent a job from starting and surface setup guidance.
 
 ## Prototype boundaries
@@ -202,8 +202,12 @@ The following are intentionally outside the current domain:
 
 ## Code map
 
-- `src/main.rs` — entry point; dispatches to the command-line interface or the Dioxus desktop app. Also desktop presentation, source/model selection, in-memory job status, and event reduction.
-- `experiments/gpui/` — the GPUI desktop app with the queue: `src/queue.rs` holds the queue's state and event reduction, `src/view.rs` its presentation, and `src/theme.rs` its light and dark colors. It shares `src/` with the Dioxus app through `#[path]` modules.
+- `src/main.rs` — entry point; dispatches to the command-line interface or opens the GPUI window, with the app's icons and key bindings.
+- `src/queue.rs` — the desktop queue's state and event reduction.
+- `src/view.rs` — the desktop presentation: adding files and links, options, the queue, setup, and the activity log.
+- `src/theme.rs` — the light and dark colors applied over GPUI Component's theme.
+- `src/desktop.rs` — the native file chooser and labels shared by the view.
+- `experiments/gpui/` — the Dioxus and GPUI benchmark, its results, and the UI review scripts.
 - `src/cli.rs` — command-line interface: argument parsing, help text, progress and JSON event output, signal cancellation, and exit codes.
 - `skills/pudu-transcript/SKILL.md` — agent skill printed by `pudu-transcript --skill`.
 - `src/job/mod.rs` — the transcription-job interface and complete lifecycle orchestration.
@@ -211,7 +215,8 @@ The following are intentionally outside the current domain:
 - `src/job/source.rs` — internal local and URL source adapter, output naming, and temporary-download ownership.
 - `src/job/language.rs` — the transcription language and Whisper's language codes.
 - `src/job/tools.rs` — internal cross-platform sidecar discovery and availability checks.
-- `assets/main.css` — the single centered workflow's visual design and responsive behavior.
+- `assets/i18n/` — English and Spanish interface text.
+- `assets/icons/` — Lucide icons added to GPUI Component's set.
 - `transcripciones_mi.py` — historical Drive-based notebook workflow.
 - `scripts/package-sidecars.sh` — portable x86_64 Linux distribution with pinned sidecars.
 - `scripts/release-linux.sh` — self-contained x86_64 Linux release archive with pinned sidecars.

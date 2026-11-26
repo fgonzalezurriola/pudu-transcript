@@ -64,6 +64,7 @@ Terminal=false
 Type=Application
 Categories=AudioVideo;Audio;Recorder;
 StartupNotify=true
+StartupWMClass=pudu-transcript
 EOF
 
 echo ""

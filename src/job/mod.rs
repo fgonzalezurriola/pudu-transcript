@@ -10,18 +10,15 @@ use std::thread;
 
 pub use language::TranscriptionLanguage;
 pub use process::Cancellation;
-#[allow(
-    unused_imports,
-    reason = "Each frontend uses a different part of the link API"
-)]
-pub use source::{JobSource, LinkEntry, PLAYLIST_LIMIT, PlaylistInfo, ResolvedLink, resolve_link};
+pub use source::{JobSource, PLAYLIST_LIMIT, ResolvedLink, resolve_link};
+#[cfg(test)]
+pub use source::{LinkEntry, PlaylistInfo};
 
 use runtime::ColabRuntime;
 use source::{PreparedInput, SystemSource};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stage {
-    Queued,
     DownloadingSource,
     Allocating,
     Uploading,
@@ -31,13 +28,11 @@ pub enum Stage {
     CleaningUp,
     Complete,
     Failed,
-    Cancelled,
 }
 
 impl Stage {
     pub const fn progress(self) -> u8 {
         match self {
-            Self::Queued => 2,
             Self::DownloadingSource => 10,
             Self::Allocating => 20,
             Self::Uploading => 32,
@@ -45,7 +40,7 @@ impl Stage {
             Self::Transcribing => 70,
             Self::Downloading => 88,
             Self::CleaningUp => 96,
-            Self::Complete | Self::Failed | Self::Cancelled => 100,
+            Self::Complete | Self::Failed => 100,
         }
     }
 }
@@ -145,7 +140,7 @@ impl JobEvent {
     pub const fn is_terminal(&self) -> bool {
         matches!(
             self,
-            Self::Stage(Stage::Complete | Stage::Failed | Stage::Cancelled)
+            Self::Stage(Stage::Complete | Stage::Failed)
                 | Self::Finished(_)
                 | Self::Cancelled
         )
@@ -623,13 +618,6 @@ mod tests {
             JobEvent::CleanupWarning(message) => Some(message),
             _ => None,
         });
-        let language = crate::i18n::Language::English;
-        let mut desktop = crate::desktop::JobStatus::ready(language);
-        for event in events.iter().cloned() {
-            desktop.apply(event, language);
-        }
-        assert_eq!(desktop.error.as_deref(), Some(expected));
-        assert_eq!(desktop.cleanup_warning.as_ref(), warning);
         if matches!(mode, "alloc-deadline" | "alloc-timeout" | "alloc-gateway") {
             let colab = root.join("colab");
             let colab = colab.display();
