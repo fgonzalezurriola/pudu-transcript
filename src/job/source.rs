@@ -390,12 +390,41 @@ fn command_failure(name: &str, output: &std::process::Output) -> String {
     )
 }
 
+/// The person's downloads folder. On Linux and the BSDs this honors
+/// `XDG_DOWNLOAD_DIR` from the environment or `user-dirs.dirs`, so a
+/// Spanish desktop's `~/Descargas` is used instead of creating `~/Downloads`.
+fn downloads_folder(home: &Path) -> PathBuf {
+    let fallback = home.join("Downloads");
+    if cfg!(any(windows, target_os = "macos")) {
+        return fallback;
+    }
+    let configured = std::env::var("XDG_DOWNLOAD_DIR").ok().or_else(|| {
+        let config = std::env::var_os("XDG_CONFIG_HOME")
+            .map_or_else(|| home.join(".config"), PathBuf::from);
+        fs::read_to_string(config.join("user-dirs.dirs"))
+            .ok()
+            .and_then(|dirs| user_dirs_download(&dirs))
+    });
+    configured
+        .map(|folder| PathBuf::from(folder.replace("$HOME", &home.to_string_lossy())))
+        .filter(|folder| folder.is_absolute() && folder != home)
+        .unwrap_or(fallback)
+}
+
+/// `XDG_DOWNLOAD_DIR="$HOME/Descargas"` from a `user-dirs.dirs` file.
+fn user_dirs_download(dirs: &str) -> Option<String> {
+    dirs.lines().find_map(|line| {
+        let value = line.trim().strip_prefix("XDG_DOWNLOAD_DIR=")?;
+        Some(value.trim_matches('"').to_owned())
+    })
+}
+
 fn output_for_download(input: &Path) -> Result<PathBuf, String> {
     let directory = std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
         .map_or_else(
             || std::env::current_dir().map_err(|error| error.to_string()),
-            |home| Ok(PathBuf::from(home).join("Downloads")),
+            |home| Ok(downloads_folder(Path::new(&home))),
         )?;
     fs::create_dir_all(&directory)
         .map_err(|error| format!("Could not create {}: {error}", directory.display()))?;
@@ -453,6 +482,13 @@ pub(super) fn publish(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn link_transcripts_go_to_the_configured_downloads_folder() {
+        let dirs = "# written by xdg-user-dirs-update\nXDG_DESKTOP_DIR=\"$HOME/Escritorio\"\nXDG_DOWNLOAD_DIR=\"$HOME/Descargas\"\n";
+        assert_eq!(user_dirs_download(dirs).as_deref(), Some("$HOME/Descargas"));
+        assert_eq!(user_dirs_download("XDG_MUSIC_DIR=\"$HOME/Música\""), None);
+    }
     use std::io::Write as _;
 
     #[test]

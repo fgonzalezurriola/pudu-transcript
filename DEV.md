@@ -198,14 +198,16 @@ Only download content you are authorized to access.
 
 Each external job process has a deadline and a cancellation token. Cancelling
 or closing the main window stops ongoing work, then attempts runtime cleanup
-with a separate 90-second budget. Allocation can run for up to 11 minutes
+with a separate 90-second budget. Allocation can run for up to 21 minutes
 before cancellation takes effect so the CLI can save the named session.
-The Colab CLI gets 150 seconds per request and one retry after a 10-second
-backoff. The request and backoff budget is 610 seconds, plus 50 seconds
-for the process to finish.
-Closing hides the window during cleanup; a cleanup failure brings it back with
-the runtime name and manual-release instructions. An OS kill or power loss
-cannot run this cleanup.
+The Colab CLI gets 300 seconds per request and one retry after a 10-second
+backoff; before retrying, it checks whether the first request was assigned.
+Colab can hold an assign request for minutes and answer once a T4 is ready,
+so a shorter timeout gives up on runtimes that are assigned later. The request
+and backoff budget is 1,210 seconds, plus 50 seconds for the process to finish.
+Closing the window during a run keeps it open until the runtime is released,
+then closes it. A cleanup failure keeps it open with the command for releasing
+the runtime manually. An OS kill or power loss cannot run this cleanup.
 
 Transcription gets three times the model's estimated processing time plus ten
 minutes, with an eight-hour fallback when duration is unavailable. Downloads

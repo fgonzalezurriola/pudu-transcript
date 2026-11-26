@@ -10,7 +10,10 @@ use super::{Failure, JobEvent, RuntimeAdapter, Stage, TranscriptionLanguage, Whi
 pub(super) const COLAB_ENV: &str = "PUDU_TRANSCRIPT_COLAB_PATH";
 const LANGUAGE_MARKER: &str = "PUDU_TRANSCRIPT_LANGUAGE=";
 
-const ALLOCATION_REQUEST_TIMEOUT: u64 = 150;
+// Colab can hold an assign request for several minutes before it answers with
+// a runtime. A shorter timeout gave up on assignments that arrived later and
+// left an unnamed T4 running (.scratch/colab-gpu-allocation/issues/02).
+const ALLOCATION_REQUEST_TIMEOUT: u64 = 300;
 const ALLOCATION_RETRIES: u32 = 1;
 const ALLOCATION_BACKOFF: u64 = 10;
 const ALLOCATION_HEADROOM: u64 = 50;
@@ -627,7 +630,7 @@ mod tests {
 
     #[test]
     fn allocation_deadline_covers_requests_backoff_and_headroom() {
-        assert_eq!(allocation_deadline(), Duration::from_mins(11));
+        assert_eq!(allocation_deadline(), Duration::from_mins(21));
     }
 
     #[test]
@@ -641,6 +644,9 @@ mod tests {
 
     /// Runs two generated scripts in one Python namespace, as the Colab kernel
     /// does, with stand-ins for torch and Whisper. Skipped without `python3`.
+    /// The scripts target Colab's Linux kernel, so Windows, whose Python writes
+    /// CRLF and backslash paths, skips it too.
+    #[cfg(unix)]
     #[test]
     fn later_sources_reuse_the_model_loaded_in_the_kernel() {
         let Ok(python) = std::process::Command::new("python3")

@@ -97,6 +97,7 @@ q-summary-failed = Failed: { $count }
 q-summary-skipped = Skipped: { $count }
 q-time-left = about { $time } left
 q-releasing = Releasing the Colab session…
+q-release-unconfirmed = Could not confirm that the Colab session was released. Run this command to check it:
 q-runtime-shared = One Colab session for the whole queue
 q-cancel-confirm = Cancelling stops the current item and releases the session.
 q-playlist-limit = Only the first { $limit } videos of a playlist are added.

@@ -97,6 +97,7 @@ q-summary-failed = Fallidos: { $count }
 q-summary-skipped = Omitidos: { $count }
 q-time-left = quedan unos { $time }
 q-releasing = Liberando la sesión de Colab…
+q-release-unconfirmed = No se pudo confirmar que la sesión de Colab se liberó. Ejecuta este comando para revisarla:
 q-runtime-shared = Una sesión de Colab para toda la cola
 q-cancel-confirm = Cancelar detiene el elemento actual y libera la sesión.
 q-playlist-limit = Solo se añaden los primeros { $limit } vídeos de una lista.

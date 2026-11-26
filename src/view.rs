@@ -1333,7 +1333,7 @@ impl Pudu {
                     )
                 })
                 .when_some(self.queue.runtime_warning.clone(), |block, warning| {
-                    block.child(alert(warning, palette))
+                    block.child(alert(warning, self.t("q-release-unconfirmed"), palette))
                 }),
         )
     }
@@ -1523,7 +1523,11 @@ impl Pudu {
                 )
             })
             .when_some(item.warning.clone(), |row, warning| {
-                row.child(div().pl(px(46.)).child(alert(warning, palette)))
+                row.child(div().pl(px(46.)).child(alert(
+                    warning,
+                    self.t("q-release-unconfirmed"),
+                    palette,
+                )))
             })
             .when(expanded, |row| {
                 row.child(
@@ -1903,8 +1907,19 @@ fn bar(progress: f32, color: Hsla, palette: Palette) -> Div {
         )
 }
 
-fn alert(message: String, palette: Palette) -> Div {
+/// A cleanup warning. When it names a command to run, show `lead` in the
+/// interface language and the command with a copy button; the full message
+/// stays in the activity log and the item's details.
+fn alert(message: String, lead: &'static str, palette: Palette) -> Div {
     let command = command_in(&message).map(str::to_owned);
+    let body = match &command {
+        Some(command) => div()
+            .v_flex()
+            .gap_1()
+            .child(lead)
+            .child(div().text_color(palette.text).child(command.clone())),
+        None => div().child(message),
+    };
     div()
         .h_flex()
         .items_start()
@@ -1915,7 +1930,7 @@ fn alert(message: String, palette: Palette) -> Div {
         .text_xs()
         .text_color(palette.danger)
         .child(icon(Glyph::Alert).size_3p5().mt(px(1.)))
-        .child(div().flex_1().min_w_0().child(message))
+        .child(body.flex_1().min_w_0())
         .when_some(command, |alert, command| {
             alert.child(
                 Button::new(SharedString::from(format!("copy-{command}")))

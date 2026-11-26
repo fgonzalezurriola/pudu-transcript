@@ -44,6 +44,12 @@ def key(display, *args):
     display.key("-s", "250", *args)
 
 
+def at(args, x, y):
+    """Window coordinates on the virtual pointer's 1280x900 extent."""
+    width, height = (int(value) for value in args.size.split("x"))
+    return x * 1280 // width, y * 900 // height
+
+
 def wait_for(display, condition, seconds=10):
     display.wait(condition, seconds=seconds, interval=0.05)
 
@@ -237,7 +243,56 @@ def scenario_native(display, binary, work, out, args):
             nautilus.terminate()
 
 
+def scenario_live_colab(display, binary, work, out, args):
+    """Real sidecars, network and Colab: a local recording and a short video
+    link in one queue, with the spoken language detected."""
+    import os
+    work.mkdir()
+    # The Colab CLI keeps its sign-in under ~/.config/colab-cli.
+    (work / ".config").mkdir()
+    (work / ".config" / "colab-cli").symlink_to(Path.home() / ".config" / "colab-cli")
+    music = work / "Music"
+    music.mkdir()
+    recording = music / args.audio.name
+    shutil.copy(args.audio, recording)
+    root = Path(__file__).resolve().parents[2] / "sidecars"
+    sidecars = next(root.glob("*-linux"))
+    with display.launch(
+        binary, work, str(recording), PUDU_TRANSCRIPT_COLAB_PATH=str(sidecars / "colab"),
+        PUDU_TRANSCRIPT_YT_DLP_PATH=str(sidecars / "yt-dlp"),
+        PUDU_TRANSCRIPT_DENO_PATH=str(sidecars / "deno"), http_proxy="", https_proxy="",
+        PATH=os.environ["PATH"],
+    ) as (app, _):
+        sleep(5)
+        key(display, "-M", "ctrl", "-k", "l", "-m", "ctrl")
+        key(display, "-d", "4", args.video)
+        key(display, "-M", "ctrl", "-k", "Return", "-m", "ctrl")
+        sleep(10)
+        # Choose "Detect automatically" in the spoken-language selector.
+        display.click(at(args, 214, 387))
+        sleep(0.8)
+        key(display, "-d", "4", "Detect")
+        sleep(0.5)
+        shot(display, out, "live-colab-language")
+        key(display, "-k", "Return")
+        sleep(0.8)
+        shot(display, out, "live-colab-queued")
+        display.click(at(args, 214, 559))
+        transcripts = lambda: [
+            *music.glob("*.txt"), *(work / "Downloads").glob("*.txt"),
+        ]
+        sleep(20)
+        shot(display, out, "live-colab-running")
+        wait_for(display, lambda: len(transcripts()) >= 2, seconds=1500)
+        # Releasing the runtime follows the last transcript.
+        sleep(45)
+        shot(display, out, "live-colab-finished")
+        for path in transcripts():
+            print(f"{path.name}: {path.read_text().strip()[:300]}", flush=True)
+
+
 SCENARIOS = {
+    "live-colab": scenario_live_colab,
     "native": scenario_native,
     "live-links": scenario_live_links,
     "empty": scenario_empty,
@@ -263,6 +318,7 @@ def main():
     parser.add_argument("--suffix", default="", help="Appended to screenshot names")
     parser.add_argument("--playlist", default="https://www.youtube.com/playlist?list=PLPQHERn1vPbk")
     parser.add_argument("--video", default="https://www.youtube.com/watch?v=8vAPJgyoO9g&list=PLPQHERn1vPbk")
+    parser.add_argument("--audio", type=Path, help="Recording for live-colab")
     args = parser.parse_args()
     width, height = (int(value) for value in args.size.split("x"))
     import benchmark

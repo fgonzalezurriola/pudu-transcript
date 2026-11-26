@@ -477,7 +477,7 @@ mod tests {
             );
             assert_eq!(
                 fs::read_to_string(root.join("new-env")).unwrap(),
-                "150 1 10"
+                "300 1 10"
             );
             assert_eq!(fs::read_to_string(root.join("stop-env")).unwrap(), "  ");
             assert_eq!(
