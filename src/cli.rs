@@ -15,8 +15,8 @@ use serde_json::{Value, json};
 
 use crate::i18n::{self, Language};
 use crate::job::{
-    self, Cancellation, JobEvent, JobRequest, JobSource, Sidecar, Stage, TranscriptionLanguage,
-    WhisperModel,
+    self, Cancellation, JobEvent, JobRequest, JobSource, PLAYLIST_LIMIT, QueueEvent, QueueItem,
+    QueueRequest, Sidecar, Stage, TranscriptionLanguage, WhisperModel,
 };
 
 const SKILL: &str = include_str!("../skills/pudu-transcript/SKILL.md");
@@ -45,8 +45,12 @@ Exit codes:
 )]
 struct Cli {
     /// Print the agent skill (SKILL.md) describing how to drive this CLI, then exit
-    #[arg(long)]
+    #[arg(long, conflicts_with = "files")]
     skill: bool,
+
+    /// Media files to add to the desktop app's queue
+    #[arg(value_name = "FILE")]
+    files: Vec<PathBuf>,
 
     #[command(subcommand)]
     command: Option<Command>,
@@ -62,6 +66,8 @@ Examples:
   pudu-transcript transcribe ~/audio/entrevista.mp3
   pudu-transcript transcribe --language en ~/audio/lecture.m4a
   pudu-transcript transcribe --language auto --model accurate --json 'https://www.youtube.com/watch?v=…'
+  pudu-transcript transcribe --playlist 'https://www.youtube.com/playlist?list=…'
+  pudu-transcript transcribe ~/audio/*.m4a
 
 {EXIT_CODES}
 
@@ -74,7 +80,7 @@ AI agents: `pudu-transcript --skill` prints a SKILL.md with the full workflow."
 
 #[derive(Subcommand)]
 enum Command {
-    /// Transcribe one local media file or public URL into a .txt transcript
+    /// Transcribe local media files or public URLs into .txt transcripts
     #[command(long_about = TRANSCRIBE_ABOUT, after_long_help = EXIT_CODES)]
     Transcribe(TranscribeArgs),
     /// Check the sidecars and Colab authentication needed to transcribe
@@ -110,7 +116,7 @@ Exit codes:
   3  Setup incomplete: a required sidecar or Colab authentication is missing";
 
 const TRANSCRIBE_ABOUT: &str = "\
-Transcribe one local media file or public URL into a .txt transcript.
+Transcribe local media files or public URLs into .txt transcripts.
 
 Whisper transcribes in the language given by --language, Spanish by default. It
 does not translate: speech in another language comes out garbled. Pass the
@@ -122,6 +128,11 @@ The job allocates a Colab T4 runtime, uploads the media, installs Whisper,
 transcribes, downloads the transcript, and releases the runtime. Expect several
 minutes even for short media.
 
+Several sources share one runtime: it is allocated and Whisper is installed
+once, then each source is transcribed in order. The next URL downloads while the
+current source transcribes. A source that fails does not stop the others. A
+playlist link needs --playlist, which adds each of its videos, up to 200.
+
 The transcript is written beside a local source (same name, .txt) or into
 ~/Downloads for a URL. Existing files are never overwritten: a -2, -3, ... suffix
 is added instead.
@@ -130,13 +141,25 @@ Progress goes to stderr and stdout receives only the transcript path. With
 --json, stdout receives one JSON event per line, ending with
 {\"event\":\"finished\",\"status\":\"complete\"|\"failed\"|\"cancelled\",...}.
 
+With several sources, stdout receives each transcript path as it is saved. With
+--json, the first event is {\"event\":\"queue\",\"sources\":[...]}, each source's
+events carry its zero-based \"item\" index and end with its own \"finished\"
+event, and the last line is {\"event\":\"queue_finished\",...} with the counts.
+The exit code is 0 only when every source completed.
+
 SIGINT or SIGTERM cancels the job and releases the runtime. A second signal
 exits immediately without cleanup.";
 
 #[derive(Args)]
 struct TranscribeArgs {
-    /// Local audio or video file, or one public http:// or https:// URL
-    source: String,
+    /// Local audio or video files, or public http:// or https:// URLs
+    #[arg(required = true, value_name = "SOURCE")]
+    sources: Vec<String>,
+
+    /// Transcribe each video of a playlist link, up to 200 per link. A link to
+    /// a video in a playlist then adds the whole playlist
+    #[arg(long)]
+    playlist: bool,
 
     /// Language spoken in the recording: a Whisper language code, or `auto`
     /// to detect it. See `pudu-transcript languages`
@@ -185,7 +208,8 @@ impl ModelChoice {
 
 /// What the binary should do for its command-line arguments.
 pub enum Invocation {
-    Desktop,
+    /// Open the desktop app with these files queued.
+    Desktop(Vec<PathBuf>),
     Exit(ExitCode),
 }
 
@@ -202,13 +226,38 @@ pub fn run() -> Invocation {
         return Invocation::Exit(ExitCode::SUCCESS);
     }
     let code = match cli.command {
-        None => return Invocation::Desktop,
+        None => match desktop_files(cli.files) {
+            Ok(files) => return Invocation::Desktop(files),
+            Err(error) => {
+                eprintln!("error: {error}\n\nFor more information, try '--help'.");
+                ExitCode::from(INVALID_INPUT)
+            }
+        },
         Some(Command::Transcribe(arguments)) => transcribe(&arguments),
         Some(Command::Doctor { json }) => doctor(json),
         Some(Command::Models { json }) => models(json),
         Some(Command::Languages { json }) => languages(json),
     };
     Invocation::Exit(code)
+}
+
+/// Files passed to the desktop app must exist, so a mistyped command is an
+/// error rather than a queued file.
+fn desktop_files(files: Vec<PathBuf>) -> Result<Vec<PathBuf>, String> {
+    files
+        .into_iter()
+        .map(|file| {
+            std::path::absolute(&file)
+                .ok()
+                .filter(|path| path.exists())
+                .ok_or_else(|| {
+                    format!(
+                        "'{}' is neither a command nor an existing file",
+                        file.display()
+                    )
+                })
+        })
+        .collect()
 }
 
 /// Writes to stdout, ignoring a closed pipe such as `| head`.
@@ -223,15 +272,21 @@ fn print_json(value: &Value) {
 }
 
 fn transcribe(arguments: &TranscribeArgs) -> ExitCode {
-    let source = match parse_source(&arguments.source) {
-        Ok(source) => source,
-        Err(error) => {
-            eprintln!("error: {error}");
-            return ExitCode::from(INVALID_INPUT);
+    let mut sources = Vec::new();
+    for value in &arguments.sources {
+        match parse_source(value) {
+            Ok(source) => sources.push(source),
+            Err(error) => {
+                eprintln!("error: {error}");
+                return ExitCode::from(INVALID_INPUT);
+            }
         }
-    };
+    }
     let mut required = vec![Sidecar::Colab];
-    if matches!(source, JobSource::Url(_)) {
+    if sources
+        .iter()
+        .any(|source| matches!(source, JobSource::Url(_)))
+    {
         required.push(Sidecar::YtDlp);
     }
     if let Some(missing) = required.into_iter().find(|sidecar| !sidecar.is_available()) {
@@ -241,23 +296,174 @@ fn transcribe(arguments: &TranscribeArgs) -> ExitCode {
         );
         return ExitCode::from(SETUP_INCOMPLETE);
     }
+    let cancellation = Cancellation::default();
+    cancel_on_signal(&cancellation);
+    let sources = match expand_links(sources, arguments, &cancellation) {
+        Ok(sources) => sources,
+        Err((code, error)) => {
+            eprintln!("error: {error}");
+            return ExitCode::from(code);
+        }
+    };
 
-    let request = JobRequest {
-        source,
+    if let [source] = sources.as_slice() {
+        let request = JobRequest {
+            source: source.clone(),
+            model: arguments.model.model(),
+            language: arguments.language,
+        };
+        let mut code = FAILED;
+        let json = arguments.json;
+        job::run(&request, &cancellation, |event| {
+            if let Some(outcome) = report(&event, json) {
+                code = outcome;
+            }
+        });
+        return ExitCode::from(code);
+    }
+    transcribe_queue(sources, arguments, &cancellation)
+}
+
+/// Replace each URL with the videos it refers to. A playlist needs
+/// `--playlist`, so a link never downloads more than the person asked for.
+fn expand_links(
+    sources: Vec<JobSource>,
+    arguments: &TranscribeArgs,
+    cancellation: &Cancellation,
+) -> Result<Vec<JobSource>, (u8, String)> {
+    let mut expanded = Vec::new();
+    for source in sources {
+        let JobSource::Url(url) = &source else {
+            expanded.push(source);
+            continue;
+        };
+        if !arguments.json {
+            eprintln!("Reading {url}");
+        }
+        let link = job::resolve_link(url, arguments.playlist, cancellation).map_err(|error| {
+            if cancellation.is_requested() {
+                (CANCELLED, "cancelled".to_owned())
+            } else {
+                (FAILED, format!("{url}: {error}"))
+            }
+        })?;
+        if let Some(playlist) = &link.playlist {
+            if !arguments.playlist {
+                return Err((
+                    INVALID_INPUT,
+                    format!(
+                        "{url} is a playlist of {} videos. Pass --playlist to transcribe each of them.",
+                        playlist.total
+                    ),
+                ));
+            }
+            if playlist.total > link.entries.len() && !arguments.json {
+                eprintln!(
+                    "warning: only the first {PLAYLIST_LIMIT} of {} videos in {url} are transcribed",
+                    playlist.total
+                );
+            }
+        }
+        expanded.extend(
+            link.entries
+                .into_iter()
+                .map(|entry| JobSource::Url(entry.url)),
+        );
+    }
+    Ok(expanded)
+}
+
+fn source_label(source: &JobSource) -> String {
+    match source {
+        JobSource::Local(path) => path.display().to_string(),
+        JobSource::Url(url) => url.clone(),
+    }
+}
+
+fn transcribe_queue(
+    sources: Vec<JobSource>,
+    arguments: &TranscribeArgs,
+    cancellation: &Cancellation,
+) -> ExitCode {
+    let json = arguments.json;
+    let total = sources.len();
+    if json {
+        print_json(&json!({
+            "event": "queue",
+            "sources": sources.iter().map(source_label).collect::<Vec<_>>(),
+        }));
+    } else {
+        eprintln!("Transcribing {total} sources on one Colab runtime:");
+        for (index, source) in sources.iter().enumerate() {
+            eprintln!("  {}. {}", index + 1, source_label(source));
+        }
+    }
+    let request = QueueRequest {
+        items: sources.into_iter().map(QueueItem::new).collect(),
         model: arguments.model.model(),
         language: arguments.language,
     };
-    let cancellation = Cancellation::default();
-    cancel_on_signal(&cancellation);
-
-    let mut code = FAILED;
-    let json = arguments.json;
-    job::run(&request, &cancellation, |event| {
-        if let Some(outcome) = report(&event, json) {
-            code = outcome;
+    let mut outcomes = vec![None; total];
+    job::run_queue(&request, cancellation, |event| match event {
+        QueueEvent::Item(index, event) => {
+            if let Some(code) = exit_code(&event) {
+                outcomes[index] = Some(code);
+            }
+            if json {
+                if let Some(mut value) = event_json(&event) {
+                    value["item"] = json!(index);
+                    print_json(&value);
+                }
+            } else {
+                if matches!(
+                    event,
+                    JobEvent::Stage(
+                        Stage::DownloadingSource | Stage::Allocating | Stage::Uploading
+                    )
+                ) {
+                    eprintln!("[{}/{total}]", index + 1);
+                }
+                print_event(&event);
+            }
         }
+        QueueEvent::Runtime(event) => {
+            if json {
+                if let Some(value) = event_json(&event) {
+                    print_json(&value);
+                }
+            } else {
+                print_event(&event);
+            }
+        }
+        QueueEvent::Finished => {}
     });
-    ExitCode::from(code)
+    let count = |wanted: u8| {
+        outcomes
+            .iter()
+            .filter(|code| **code == Some(wanted))
+            .count()
+    };
+    let (complete, cancelled) = (count(0), count(CANCELLED));
+    let failed = total - complete - cancelled;
+    if json {
+        print_json(&json!({
+            "event": "queue_finished",
+            "complete": complete,
+            "failed": failed,
+            "cancelled": cancelled,
+        }));
+    } else {
+        eprintln!(
+            "{complete} of {total} transcripts saved, {failed} failed, {cancelled} cancelled."
+        );
+    }
+    ExitCode::from(if cancellation.is_requested() {
+        CANCELLED
+    } else if complete == total {
+        0
+    } else {
+        FAILED
+    })
 }
 
 fn parse_language(value: &str) -> Result<TranscriptionLanguage, String> {
@@ -334,7 +540,7 @@ const fn exit_code(event: &JobEvent) -> Option<u8> {
 fn event_json(event: &JobEvent) -> Option<Value> {
     Some(match event {
         // The `finished` event carries the terminal status.
-        JobEvent::Stage(Stage::Complete | Stage::Failed | Stage::Cancelled) => return None,
+        JobEvent::Stage(Stage::Complete | Stage::Failed) => return None,
         JobEvent::Stage(stage) => json!({
             "event": "stage",
             "stage": stage_identifier(*stage),
@@ -366,8 +572,7 @@ fn event_json(event: &JobEvent) -> Option<Value> {
 fn print_event(event: &JobEvent) {
     match event {
         // The runtime also logs the estimate as a readable line.
-        JobEvent::Stage(Stage::Complete | Stage::Failed | Stage::Cancelled)
-        | JobEvent::Estimate(_) => {}
+        JobEvent::Stage(Stage::Complete | Stage::Failed) | JobEvent::Estimate(_) => {}
         JobEvent::Stage(stage) => {
             eprintln!("[{:>3}%] {}", stage.progress(), stage_label(*stage));
         }
@@ -384,7 +589,6 @@ fn print_event(event: &JobEvent) {
 
 const fn stage_identifier(stage: Stage) -> &'static str {
     match stage {
-        Stage::Queued => "queued",
         Stage::DownloadingSource => "downloading_source",
         Stage::Allocating => "allocating",
         Stage::Uploading => "uploading",
@@ -394,13 +598,11 @@ const fn stage_identifier(stage: Stage) -> &'static str {
         Stage::CleaningUp => "cleaning_up",
         Stage::Complete => "complete",
         Stage::Failed => "failed",
-        Stage::Cancelled => "cancelled",
     }
 }
 
 const fn stage_label(stage: Stage) -> &'static str {
     match stage {
-        Stage::Queued => "Queued",
         Stage::DownloadingSource => "Downloading the source with yt-dlp",
         Stage::Allocating => "Allocating a Colab T4 runtime",
         Stage::Uploading => "Uploading media",
@@ -410,7 +612,6 @@ const fn stage_label(stage: Stage) -> &'static str {
         Stage::CleaningUp => "Releasing the Colab runtime",
         Stage::Complete => "Complete",
         Stage::Failed => "Failed",
-        Stage::Cancelled => "Cancelled",
     }
 }
 
@@ -596,13 +797,40 @@ mod tests {
     #[test]
     fn no_command_opens_the_desktop_app() {
         let cli = Cli::try_parse_from(["pudu-transcript"]).unwrap();
-        assert!(cli.command.is_none() && !cli.skill);
+        assert!(cli.command.is_none() && !cli.skill && cli.files.is_empty());
+
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let cli =
+            Cli::try_parse_from(["pudu-transcript".as_ref(), file.path().as_os_str()]).unwrap();
+        assert!(cli.command.is_none());
+        assert_eq!(desktop_files(cli.files).unwrap(), [file.path()]);
+        let typo = Cli::try_parse_from(["pudu-transcript", "transcibe"]).unwrap();
+        assert!(desktop_files(typo.files).is_err());
+        assert!(Cli::try_parse_from(["pudu-transcript", "--skill", "a.mp3"]).is_err());
     }
 
     #[test]
     fn skill_flag_stands_alone() {
         assert!(Cli::try_parse_from(["pudu-transcript", "--skill"]).is_ok());
         assert!(Cli::try_parse_from(["pudu-transcript", "--skill", "models"]).is_err());
+    }
+
+    #[test]
+    fn transcribe_takes_several_sources_and_a_playlist_flag() {
+        let cli = Cli::try_parse_from([
+            "pudu-transcript",
+            "transcribe",
+            "--playlist",
+            "a.mp3",
+            "https://example.test/list",
+        ])
+        .unwrap();
+        let Some(Command::Transcribe(arguments)) = cli.command else {
+            panic!("expected transcribe");
+        };
+        assert!(arguments.playlist);
+        assert_eq!(arguments.sources, ["a.mp3", "https://example.test/list"]);
+        assert!(Cli::try_parse_from(["pudu-transcript", "transcribe"]).is_err());
     }
 
     #[test]

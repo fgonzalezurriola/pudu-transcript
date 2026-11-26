@@ -20,17 +20,19 @@ unimplemented = "warn"
 
 [package]
 name = "pudu-transcript"
-version = "0.3.0"
+version = "0.4.0"
 edition.workspace = true
 license.workspace = true
 publish = false
 
 [dependencies]
-base64 = "0.22.1"
+anyhow = "1"
 clap = { version = "4.6.6", features = ["derive"] }
-dioxus = { version = "0.7.3", features = ["desktop"] }
 futures-channel = "0.3.31"
 futures-util = "0.3.31"
+gpui = "=0.2.2"
+gpui-component = "=0.5.1"
+gpui-component-assets = "=0.5.1"
 rfd = "0.17.2"
 serde_json = "1.0.150"
 signal-hook = "0.3.18"
@@ -39,9 +41,11 @@ tempfile = "3.27.0"
 [lints]
 workspace = true
 
-[patch.crates-io]
-# Dioxus pulls these crates with Linux global-shortcut support enabled. Pudu Transcript
-# does not register global shortcuts, so keep the GTK functionality without
-# requiring the optional system libxdo development package.
-muda = { path = "vendor/muda" }
-tray-icon = { path = "vendor/tray-icon" }
+# Distribution builds favor size: in paired launches this profile started and
+# switched views as fast as `opt-level = 3`, at under half the executable size.
+# See experiments/gpui/README.md.
+[profile.release]
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+strip = "symbols"

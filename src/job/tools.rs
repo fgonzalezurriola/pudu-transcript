@@ -139,7 +139,7 @@ pub(super) fn resolve(name: &str, environment_override: &str) -> Option<PathBuf>
         }
     }
 
-    let development_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("sidecars");
+    let development_root = Path::new(crate::DEVELOPMENT_ROOT).join("sidecars");
     let development_directories = [
         development_root.join(format!("{}-{}", env::consts::ARCH, env::consts::OS)),
         #[cfg(windows)]

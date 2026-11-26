@@ -1,72 +1,36 @@
 # English translations for Pudu Transcript.
 
-app-logo-alt = Pudu Transcript mascot
-app-title = Pudu Transcript
-app-subtitle = Turn audio and video into text in a few simple steps.
-ready-for-source = Ready for a local file or public media URL
-job-accepted = Job accepted, preparing a disposable session
-
-local-file = Local File
-video-link = Video Link
-choose-a-different-file = Choose a different file
-choose-a-file = Choose a File
-select-audio-or-video-file = Select an audio or video file
-paste-link-to-public-video = Paste a link to one public video
-
-spoken-language = Spoken Language
-choose-spoken-language = Choose the language spoken in the recording
 detect-language = Detect automatically
 
-transcription-quality = Transcription Quality
-choose-faster-or-more-accurate = Choose faster results or higher accuracy
 faster = Faster
-more-accurate = More Accurate
+more-accurate = More accurate
 
 transcribing = Transcribing…
-setup-required = Setup Required
-start-transcription = Start Transcription
+start-transcription = Start transcription
 missing-components = Some required components are not available.
-technical-setup-details = Technical Setup Details
+technical-setup-details = Technical setup details
 setup-instructions = Run scripts/package-sidecars.sh or install the missing commands on PATH.
 
-advanced-details = Advanced Details
-progress-details = Progress Details
-activity-log = Activity Log
+activity-log = Activity log
 complete = complete
-estimated = estimated
-for-media = For { $duration } of media
-estimate-after-upload = An estimate will appear after upload
-saved-to = Saved to
 
-privacy-notice = Privacy Notice
+privacy-notice = Privacy notice
 privacy-description = Transcription uses Google Colab GPUs. Your media is uploaded to a temporary Colab session for processing, so avoid using sensitive, confidential, or personal files.
 
-getting-ready = Getting Ready
-retrieving-video = Retrieving Video
-starting-transcription-service = Starting Transcription Service
-sending-your-file = Sending Your File
-preparing-transcription = Preparing Transcription
-creating-transcript = Creating Transcript
-saving-transcript = Saving Transcript
-finishing-up = Finishing Up
-transcript-ready = Transcript Ready
-something-went-wrong = Something Went Wrong
+getting-ready = Getting ready
+retrieving-video = Retrieving video
+starting-transcription-service = Starting transcription service
+sending-your-file = Sending your file
+preparing-transcription = Preparing transcription
+creating-transcript = Creating transcript
+saving-transcript = Saving transcript
+finishing-up = Finishing up
+transcript-ready = Transcript ready
+something-went-wrong = Something went wrong
 
-retrieving-selected-video = Retrieving the selected video
-starting-secure-temporary-session = Starting a secure temporary session
-sending-media-for-processing = Sending the media for processing
-preparing-transcription-tools = Preparing the transcription tools
-converting-speech-to-text = Converting speech into text
-saving-transcript-beside-file = Saving the transcript beside your file
-closing-temporary-session = Closing the temporary session
-
-settings = Settings
 language = Language
 english = English
-spanish = Español
 
-open-transcript = Open transcript
-open-transcript-failed = Could not open the transcript.
 setup-instructions-windows = Run install-windows.ps1 from the downloaded package. WSL 2 with Ubuntu is required. Before transcribing, authenticate Colab in a terminal with wsl -d Ubuntu --exec /usr/local/lib/pudu-transcript/colab whoami. If you chose another distribution, replace Ubuntu with its name.
 
 windows-setup = Set up Windows
@@ -76,9 +40,68 @@ windows-setup-complete = Setup finished. You can start a transcription.
 windows-setup-failed = Setup did not finish.
 windows-components-missing = Some components are still unavailable. Run setup again or check the setup details.
 
-cancel-transcription = Cancel transcription
 cancelling = Cancelling and releasing resources…
-transcription-cancelled = Transcription cancelled
+
+# Desktop queue (GPUI).
+q-add-media = Add media
+q-files = Files
+q-links = Links
+q-drop-files = Drop audio or video files here
+q-drop-files-hint = MP3, M4A, MP4, MKV… or a whole folder
+q-choose-files = Choose files…
+q-choosing-files = Choosing files…
+q-links-placeholder = Paste video or playlist links, one per line
+q-add-links = Add to queue
+q-add-links-hint = A playlist link adds each of its videos. { $shortcut } adds the links.
+q-links-unavailable = Links need yt-dlp, which is not available.
+q-ignored-text = Text that is not a link was left out.
+q-spoken-language = Spoken language
+q-spoken-language-hint = Whisper transcribes, it does not translate
+q-quality = Quality
+q-faster-hint = Quickest result
+q-accurate-hint = Slower, better for hard audio
+q-queue = Queue
+q-empty-title = Nothing in the queue yet
+q-empty-body = Add files or links on the left. Everything you queue shares one Colab session, so the GPU starts and Whisper installs only once.
+q-step-upload = Your media goes to a temporary Google Colab GPU session.
+q-step-transcribe = Whisper turns the speech into text.
+q-step-save = A .txt file is saved beside each file, or in Downloads for links.
+q-step-clean = The session is closed and deleted when the queue ends.
+q-clear-finished = Clear finished
+q-cancel-all = Cancel all
+q-start-one = Transcribe 1 item
+q-start-many = Transcribe { $count } items
+q-start-hint-empty = Add a file or a link to start.
+q-start-hint-resolving = Reading links…
+q-start-hint-setup = Finish the setup below to start.
+q-start-hint-links = Links need yt-dlp. Remove them or install it.
+q-state-resolving = Reading link…
+q-state-unresolved = Could not read link
+q-state-ready = Ready
+q-state-waiting = Waiting
+q-state-skipping = Skipping…
+q-state-skipped = Skipped
+q-state-done = Done
+q-state-failed = Failed
+q-open = Open
+q-show-in-folder = Show in folder
+q-retry-failed = Retry failed
+q-retry = Retry
+q-skip = Skip
+q-remove = Remove
+q-details = Details
+q-add-playlist = Add whole playlist
+q-summary-running = { $done } of { $total } done
+q-summary-finished = { $done } of { $total } transcripts ready
+q-summary-failed = Failed: { $count }
+q-summary-skipped = Skipped: { $count }
+q-time-left = about { $time } left
+q-releasing = Releasing the Colab session…
+q-release-unconfirmed = Could not confirm that the Colab session was released. Run this command to check it:
+q-runtime-shared = One Colab session for the whole queue
+q-cancel-confirm = Cancelling stops the current item and releases the session.
+q-playlist-limit = Only the first { $limit } videos of a playlist are added.
+q-saved-as = Saved as { $name }
 
 # Transcription languages, keyed by Whisper language code.
 language-name-en = English

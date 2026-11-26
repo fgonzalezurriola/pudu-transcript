@@ -5,13 +5,15 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::source::{self, PreparedInput};
 use super::{Cancellation, process, tools};
-use super::{JobEvent, Stage, TranscriberAdapter, TranscriptionLanguage, WhisperModel};
+use super::{Failure, JobEvent, RuntimeAdapter, Stage, TranscriptionLanguage, WhisperModel};
 
 pub(super) const COLAB_ENV: &str = "PUDU_TRANSCRIPT_COLAB_PATH";
-const REMOTE_OUTPUT: &str = "/content/pudu-transcript_transcript.txt";
 const LANGUAGE_MARKER: &str = "PUDU_TRANSCRIPT_LANGUAGE=";
 
-const ALLOCATION_REQUEST_TIMEOUT: u64 = 150;
+// Colab can hold an assign request for several minutes before it answers with
+// a runtime. A shorter timeout gave up on assignments that arrived later and
+// left an unnamed T4 running (.scratch/colab-gpu-allocation/issues/02).
+const ALLOCATION_REQUEST_TIMEOUT: u64 = 300;
 const ALLOCATION_RETRIES: u32 = 1;
 const ALLOCATION_BACKOFF: u64 = 10;
 const ALLOCATION_HEADROOM: u64 = 50;
@@ -68,40 +70,65 @@ fn colab_shell_command(operation: &str) -> Option<String> {
     Some(words.collect::<Vec<_>>().join(" "))
 }
 
-pub(super) struct ColabTranscriber;
+/// One disposable Colab runtime, shared by every source in a run. It is
+/// allocated once, installs Whisper before the first transcription, keeps the
+/// loaded model in the kernel, and is released once.
+pub(super) struct ColabRuntime {
+    session: String,
+    allocation_uncertain: bool,
+    whisper_installed: bool,
+    /// A transcription was interrupted or failed and may still occupy the
+    /// kernel, so the next source restarts it first.
+    kernel_busy: bool,
+}
 
-impl TranscriberAdapter for ColabTranscriber {
+impl ColabRuntime {
+    pub(super) fn new() -> Self {
+        Self {
+            session: session_name(),
+            allocation_uncertain: false,
+            whisper_installed: false,
+            kernel_busy: false,
+        }
+    }
+}
+
+impl RuntimeAdapter for ColabRuntime {
+    fn allocate(&mut self, emit: &mut dyn FnMut(JobEvent)) -> Result<(), String> {
+        match allocate(&self.session) {
+            Ok(output) => {
+                emit(JobEvent::Log(short_output("T4 runtime ready", &output)));
+                Ok(())
+            }
+            Err(failure) => {
+                self.allocation_uncertain = failure.uncertain;
+                Err(failure.message)
+            }
+        }
+    }
+
     fn transcribe(
-        &self,
+        &mut self,
         prepared: &PreparedInput,
+        index: usize,
         model: WhisperModel,
         language: TranscriptionLanguage,
         cancellation: &Cancellation,
         emit: &mut dyn FnMut(JobEvent),
-    ) -> Result<PathBuf, String> {
-        cancellation.check()?;
-        let session = session_name();
-        emit(JobEvent::Stage(Stage::Allocating));
-        let (result, allocation_uncertain) = match allocate(&session) {
-            Ok(output) => {
-                emit(JobEvent::Log(short_output("T4 runtime ready", &output)));
-                let result = cancellation.check().and_then(|()| {
-                    run_pipeline(prepared, model, language, &session, cancellation, emit)
-                });
-                (result, false)
-            }
-            Err(failure) => (Err(failure.message), failure.uncertain),
-        };
+    ) -> Result<PathBuf, Failure> {
+        run_pipeline(self, prepared, index, model, language, cancellation, emit)
+    }
 
-        emit(JobEvent::Stage(Stage::CleaningUp));
+    fn release(&mut self, emit: &mut dyn FnMut(JobEvent)) {
+        let session = &self.session;
         match colab_output(
-            &["stop", "-s", &session],
+            &["stop", "-s", session],
             None,
             &Cancellation::default(),
             Duration::from_secs(90),
         ) {
-            Ok(output) if reports_missing_session(&output, &session) => {
-                if allocation_uncertain {
+            Ok(output) if reports_missing_session(&output, session) => {
+                if self.allocation_uncertain {
                     let inspection = colab_shell_command("sessions").map_or_else(
                         || "Inspect active runtimes in Colab's session manager.".to_owned(),
                         |command| format!(
@@ -121,7 +148,6 @@ impl TranscriberAdapter for ColabTranscriber {
                 "Cleanup warning: {error}. Run `colab stop -s {session}` if the session still exists."
             ))),
         }
-        result
     }
 }
 
@@ -266,19 +292,26 @@ fn reports_missing_session(output: &std::process::Output, session: &str) -> bool
 }
 
 fn run_pipeline(
+    runtime: &mut ColabRuntime,
     request: &PreparedInput,
+    index: usize,
     model: WhisperModel,
     language: TranscriptionLanguage,
-    session: &str,
     cancellation: &Cancellation,
     emit: &mut dyn FnMut(JobEvent),
-) -> Result<PathBuf, String> {
+) -> Result<PathBuf, Failure> {
+    let session = runtime.session.as_str();
+    if std::mem::take(&mut runtime.kernel_busy) {
+        restart_kernel(session, emit);
+    }
     let extension = request
         .input
         .extension()
         .and_then(|extension| extension.to_str())
+        .filter(|extension| extension.chars().all(|ch| ch.is_ascii_alphanumeric()))
         .unwrap_or("media");
-    let remote_input = &format!("/content/pudu-transcript_input.{extension}");
+    let remote_input = &format!("/content/pudu-transcript_input-{index}.{extension}");
+    let remote_output = &format!("/content/pudu-transcript_transcript-{index}.txt");
     emit(JobEvent::Stage(Stage::Uploading));
     let input = tools::path_for_colab(&request.input)?;
     let output = colab(
@@ -300,17 +333,21 @@ fn run_pipeline(
         )));
     }
 
-    emit(JobEvent::Stage(Stage::Installing));
-    let output = colab(
-        &["install", "-s", session, "openai-whisper"],
-        None,
-        cancellation,
-        Duration::from_mins(20),
-    )?;
-    emit(JobEvent::Log(short_output("Whisper ready", &output)));
+    if !runtime.whisper_installed {
+        emit(JobEvent::Stage(Stage::Installing));
+        let output = colab(
+            &["install", "-s", session, "openai-whisper"],
+            None,
+            cancellation,
+            Duration::from_mins(20),
+        )
+        .map_err(Failure::Runtime)?;
+        runtime.whisper_installed = true;
+        emit(JobEvent::Log(short_output("Whisper ready", &output)));
+    }
 
     emit(JobEvent::Stage(Stage::Transcribing));
-    let script = transcription_script(remote_input, REMOTE_OUTPUT, model, language);
+    let script = transcription_script(remote_input, remote_output, model, language);
     let timeout = transcription_timeout(model, media_seconds);
     let timeout_argument = timeout.as_secs().to_string();
     let output = colab(
@@ -318,7 +355,16 @@ fn run_pipeline(
         Some(&script),
         cancellation,
         timeout + Duration::from_mins(2),
-    )?;
+    );
+    let output = match output {
+        Ok(output) => output,
+        Err(error) => {
+            // A skipped, timed-out or failed transcription can leave the kernel
+            // busy, which would stall the next source.
+            runtime.kernel_busy = true;
+            return Err(Failure::Item(error));
+        }
+    };
     emit(JobEvent::Log(short_output(
         "Transcription finished",
         &output,
@@ -339,7 +385,7 @@ fn run_pipeline(
         .map_err(|error| format!("Could not stage transcript: {error}"))?;
     let output_path = tools::path_for_colab(staged.path())?;
     let output = colab(
-        &["download", "-s", session, REMOTE_OUTPUT, &output_path],
+        &["download", "-s", session, remote_output, &output_path],
         None,
         cancellation,
         Duration::from_mins(10),
@@ -355,7 +401,20 @@ fn run_pipeline(
         .as_file()
         .sync_all()
         .map_err(|error| format!("Could not flush transcript: {error}"))?;
-    source::publish(staged, &request.output)
+    Ok(source::publish(staged, &request.output)?)
+}
+
+fn restart_kernel(session: &str, emit: &mut dyn FnMut(JobEvent)) {
+    let result = colab(
+        &["restart-kernel", "-s", session],
+        None,
+        &Cancellation::default(),
+        Duration::from_mins(2),
+    );
+    emit(JobEvent::Log(match result {
+        Ok(_) => "Restarted the Colab kernel after an interrupted transcription".to_owned(),
+        Err(error) => format!("Could not restart the Colab kernel: {error}"),
+    }));
 }
 
 fn transcription_timeout(model: WhisperModel, media_seconds: Option<f64>) -> Duration {
@@ -449,20 +508,30 @@ fn transcription_script(
         .code()
         .map_or_else(|| "None".to_owned(), |code| format!("{code:?}"));
     let language_label = language.identifier();
+    // The kernel outlives each `colab exec`, so later sources in the same run
+    // reuse the loaded model instead of loading it again.
     format!(
         r#"
 from pathlib import Path
 import torch
 import whisper
 
-print("Loading model: {model}", flush=True)
-device = "cuda" if torch.cuda.is_available() else "cpu"
-if device != "cuda":
-    raise RuntimeError("The requested Colab runtime has no GPU")
-print("GPU:", torch.cuda.get_device_name(0), flush=True)
-model = whisper.load_model({model:?}, device=device)
+models = globals().setdefault("_pudu_transcript_models", {{}})
+if {model:?} not in models:
+    print("Loading model: {model}", flush=True)
+    if not torch.cuda.is_available():
+        raise RuntimeError("The requested Colab runtime has no GPU")
+    print("GPU:", torch.cuda.get_device_name(0), flush=True)
+    models.clear()
+    models[{model:?}] = whisper.load_model({model:?}, device="cuda")
+else:
+    print("Reusing loaded model: {model}", flush=True)
+model = models[{model:?}]
 print("Transcribing audio, language: {language_label}", flush=True)
-result = model.transcribe({input:?}, language={language_argument}, fp16=True, verbose=True)
+try:
+    result = model.transcribe({input:?}, language={language_argument}, fp16=True, verbose=True)
+finally:
+    Path({input:?}).unlink(missing_ok=True)
 Path({output:?}).write_text(result["text"].strip() + "\n", encoding="utf-8")
 print("{LANGUAGE_MARKER}" + result["language"], flush=True)
 print("Transcript ready", flush=True)
@@ -561,7 +630,7 @@ mod tests {
 
     #[test]
     fn allocation_deadline_covers_requests_backoff_and_headroom() {
-        assert_eq!(allocation_deadline(), Duration::from_mins(11));
+        assert_eq!(allocation_deadline(), Duration::from_mins(21));
     }
 
     #[test]
@@ -573,18 +642,95 @@ mod tests {
         }
     }
 
+    /// Runs two generated scripts in one Python namespace, as the Colab kernel
+    /// does, with stand-ins for torch and Whisper. Skipped without `python3`.
+    /// The scripts target Colab's Linux kernel, so Windows, whose Python writes
+    /// CRLF and backslash paths, skips it too.
+    #[cfg(unix)]
+    #[test]
+    fn later_sources_reuse_the_model_loaded_in_the_kernel() {
+        let Ok(python) = std::process::Command::new("python3")
+            .arg("--version")
+            .output()
+        else {
+            return;
+        };
+        if !python.status.success() {
+            return;
+        }
+        let directory = tempfile::tempdir().unwrap();
+        let path = |name: &str| directory.path().join(name).display().to_string();
+        let scripts: Vec<_> = (0..2)
+            .map(|index| {
+                std::fs::write(path(&format!("in-{index}.mp3")), "media").unwrap();
+                transcription_script(
+                    &path(&format!("in-{index}.mp3")),
+                    &path(&format!("out-{index}.txt")),
+                    WhisperModel::LargeV3Turbo,
+                    TranscriptionLanguage::DETECT,
+                )
+            })
+            .collect();
+        let harness = r#"
+import json, sys, types
+loads = []
+class Model:
+    def transcribe(self, path, language, fp16, verbose):
+        return {"text": " hola " + path.rsplit("/", 1)[-1] + " ", "language": "es"}
+whisper = types.ModuleType("whisper")
+whisper.load_model = lambda name, device: loads.append(name) or Model()
+torch = types.ModuleType("torch")
+torch.cuda = types.SimpleNamespace(is_available=lambda: True, get_device_name=lambda index: "T4")
+sys.modules.update(whisper=whisper, torch=torch)
+kernel = {}
+for script in json.loads(sys.stdin.read()):
+    exec(script, kernel)
+print("LOADS=" + ",".join(loads))
+"#;
+        let mut child = std::process::Command::new("python3")
+            .args(["-I", "-c", harness])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        std::io::Write::write_all(
+            child.stdin.as_mut().unwrap(),
+            serde_json::to_string(&scripts).unwrap().as_bytes(),
+        )
+        .unwrap();
+        let output = child.wait_with_output().unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success(), "{stdout}");
+        assert!(stdout.contains("LOADS=large-v3-turbo\n"), "{stdout}");
+        assert!(
+            stdout.contains("Reusing loaded model: large-v3-turbo"),
+            "{stdout}"
+        );
+        assert_eq!(
+            language_report(&stdout, TranscriptionLanguage::DETECT).as_deref(),
+            Some("Detected language: es")
+        );
+        for index in 0..2 {
+            assert!(!directory.path().join(format!("in-{index}.mp3")).exists());
+            assert_eq!(
+                std::fs::read_to_string(path(&format!("out-{index}.txt"))).unwrap(),
+                format!("hola in-{index}.mp3\n")
+            );
+        }
+    }
+
     #[test]
     fn the_script_passes_the_chosen_language_to_whisper() {
         let fixed = transcription_script(
             "/content/in.mp3",
-            REMOTE_OUTPUT,
+            "/content/out.txt",
             WhisperModel::LargeV3Turbo,
             TranscriptionLanguage::from_identifier("en").unwrap(),
         );
         assert!(fixed.contains(r#"language="en", fp16=True"#));
         let detected = transcription_script(
             "/content/in.mp3",
-            REMOTE_OUTPUT,
+            "/content/out.txt",
             WhisperModel::LargeV3Turbo,
             TranscriptionLanguage::DETECT,
         );

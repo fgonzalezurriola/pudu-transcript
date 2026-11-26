@@ -1,42 +1,18 @@
 # Spanish translations for Pudu Transcript.
 
-app-logo-alt = Mascota de Pudu Transcript
-app-title = Pudu Transcript
-app-subtitle = Convierte audio y vídeo en texto en unos simples pasos.
-ready-for-source = Listo para un archivo local o un enlace multimedia público
-job-accepted = Trabajo aceptado, preparando una sesión temporal
-
-local-file = Archivo local
-video-link = Enlace de vídeo
-choose-a-different-file = Elegir otro archivo
-choose-a-file = Elegir un archivo
-select-audio-or-video-file = Selecciona un archivo de audio o vídeo
-paste-link-to-public-video = Pega el enlace de un vídeo público
-
-spoken-language = Idioma del audio
-choose-spoken-language = Elige el idioma que se habla en la grabación
 detect-language = Detectar automáticamente
 
-transcription-quality = Calidad de transcripción
-choose-faster-or-more-accurate = Elige entre resultados más rápidos o mayor precisión
 faster = Más rápido
 more-accurate = Mayor precisión
 
 transcribing = Transcribiendo…
-setup-required = Configuración necesaria
 start-transcription = Iniciar transcripción
 missing-components = Algunos componentes necesarios no están disponibles.
 technical-setup-details = Detalles técnicos de configuración
 setup-instructions = Ejecuta scripts/package-sidecars.sh o instala los comandos que faltan en PATH.
 
-advanced-details = Detalles avanzados
-progress-details = Detalles del progreso
 activity-log = Registro de actividad
 complete = completado
-estimated = estimado
-for-media = Para { $duration } de contenido
-estimate-after-upload = Aparecerá una estimación después de la carga
-saved-to = Guardado en
 
 privacy-notice = Aviso de privacidad
 privacy-description = La transcripción utiliza GPU de Google Colab. Tus archivos se suben a una sesión temporal de Colab para procesarlos; evita usar archivos sensibles, confidenciales o personales.
@@ -52,21 +28,9 @@ finishing-up = Finalizando
 transcript-ready = Transcripción lista
 something-went-wrong = Se produjo un error
 
-retrieving-selected-video = Obteniendo el vídeo seleccionado
-starting-secure-temporary-session = Iniciando una sesión temporal segura
-sending-media-for-processing = Enviando el contenido para procesarlo
-preparing-transcription-tools = Preparando las herramientas de transcripción
-converting-speech-to-text = Convirtiendo voz en texto
-saving-transcript-beside-file = Guardando la transcripción junto a tu archivo
-closing-temporary-session = Cerrando la sesión temporal
-
-settings = Configuración
 language = Idioma
 english = English
-spanish = Español
 
-open-transcript = Abrir transcripción
-open-transcript-failed = No se pudo abrir la transcripción.
 setup-instructions-windows = Ejecuta install-windows.ps1 desde el paquete descargado. Se requiere WSL 2 con Ubuntu. Antes de transcribir, autentica Colab en una terminal con wsl -d Ubuntu --exec /usr/local/lib/pudu-transcript/colab whoami. Si elegiste otra distribución, sustituye Ubuntu por su nombre.
 
 windows-setup = Configurar Windows
@@ -76,9 +40,68 @@ windows-setup-complete = Configuración terminada. Puedes iniciar una transcripc
 windows-setup-failed = La configuración no terminó.
 windows-components-missing = Todavía faltan componentes. Vuelve a ejecutar el asistente o revisa los detalles de configuración.
 
-cancel-transcription = Cancelar transcripción
 cancelling = Cancelando y liberando recursos…
-transcription-cancelled = Transcripción cancelada
+
+# Cola de escritorio (GPUI).
+q-add-media = Añadir contenido
+q-files = Archivos
+q-links = Enlaces
+q-drop-files = Suelta aquí archivos de audio o vídeo
+q-drop-files-hint = MP3, M4A, MP4, MKV… o una carpeta entera
+q-choose-files = Elegir archivos…
+q-choosing-files = Eligiendo archivos…
+q-links-placeholder = Pega enlaces a vídeos o listas, uno por línea
+q-add-links = Añadir a la cola
+q-add-links-hint = Un enlace a una lista añade cada uno de sus vídeos. { $shortcut } añade los enlaces.
+q-links-unavailable = Los enlaces necesitan yt-dlp, que no está disponible.
+q-ignored-text = Se omitió el texto que no es un enlace.
+q-spoken-language = Idioma del audio
+q-spoken-language-hint = Whisper transcribe, no traduce
+q-quality = Calidad
+q-faster-hint = El resultado más rápido
+q-accurate-hint = Más lento, mejor para audio difícil
+q-queue = Cola
+q-empty-title = La cola está vacía
+q-empty-body = Añade archivos o enlaces a la izquierda. Todo lo que pongas en la cola comparte una sesión de Colab: la GPU arranca y Whisper se instala una sola vez.
+q-step-upload = Tu contenido se sube a una sesión temporal de Google Colab con GPU.
+q-step-transcribe = Whisper convierte la voz en texto.
+q-step-save = Se guarda un .txt junto a cada archivo, o en Descargas para los enlaces.
+q-step-clean = La sesión se cierra y se elimina al terminar la cola.
+q-clear-finished = Quitar terminados
+q-cancel-all = Cancelar todo
+q-start-one = Transcribir 1 elemento
+q-start-many = Transcribir { $count } elementos
+q-start-hint-empty = Añade un archivo o un enlace para empezar.
+q-start-hint-resolving = Leyendo enlaces…
+q-start-hint-setup = Completa la configuración de abajo para empezar.
+q-start-hint-links = Los enlaces necesitan yt-dlp. Quítalos o instálalo.
+q-state-resolving = Leyendo enlace…
+q-state-unresolved = No se pudo leer el enlace
+q-state-ready = Listo
+q-state-waiting = En espera
+q-state-skipping = Omitiendo…
+q-state-skipped = Omitido
+q-state-done = Terminado
+q-state-failed = Falló
+q-open = Abrir
+q-show-in-folder = Mostrar en carpeta
+q-retry-failed = Reintentar fallidos
+q-retry = Reintentar
+q-skip = Omitir
+q-remove = Quitar
+q-details = Detalles
+q-add-playlist = Añadir la lista completa
+q-summary-running = { $done } de { $total } listos
+q-summary-finished = { $done } de { $total } transcripciones listas
+q-summary-failed = Fallidos: { $count }
+q-summary-skipped = Omitidos: { $count }
+q-time-left = quedan unos { $time }
+q-releasing = Liberando la sesión de Colab…
+q-release-unconfirmed = No se pudo confirmar que la sesión de Colab se liberó. Ejecuta este comando para revisarla:
+q-runtime-shared = Una sesión de Colab para toda la cola
+q-cancel-confirm = Cancelar detiene el elemento actual y libera la sesión.
+q-playlist-limit = Solo se añaden los primeros { $limit } vídeos de una lista.
+q-saved-as = Guardado como { $name }
 
 # Transcription languages, keyed by Whisper language code.
 language-name-en = Inglés

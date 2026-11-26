@@ -2,9 +2,27 @@
 
 ## Run locally
 
+The desktop app uses [GPUI](https://www.gpui.rs/) and
+[GPUI Component](https://longbridge.github.io/gpui-component/). On Linux it
+needs the xkbcommon, xcb, Wayland, fontconfig, and FreeType development files,
+plus a Vulkan driver to draw the window:
+
+```bash
+# Arch Linux and CachyOS
+sudo pacman -S --needed libxkbcommon libxkbcommon-x11 libxcb wayland fontconfig freetype2 vulkan-icd-loader
+# Debian and Ubuntu
+sudo apt-get install libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libwayland-dev libfontconfig-dev libfreetype-dev
+```
+
 ```bash
 cargo run
+cargo run -- entrevista.mp3 clase.mp4   # open the app with files queued
 ```
+
+Set `PUDU_TRANSCRIPT_THEME=light` or `dark` to override the system appearance.
+The interface starts in Spanish when `LANGUAGE`, `LC_ALL`, `LC_MESSAGES`, or
+`LANG` names a Spanish locale, and in English otherwise; the EN/ES switch in the
+title bar changes it while the app runs.
 
 Development builds use bundled sidecars when available. Otherwise, the app
 looks for `colab`, `yt-dlp`, and `deno` on `PATH`.
@@ -68,17 +86,24 @@ PyInstaller version, entry point, dependency lock, and freezer requirements.
 `packaging/pyinstaller-requirements.txt` pins the freezer and its dependencies
 with hashes for Linux, macOS, and Windows.
 
+The release profile compiles GPUI's DirectX shaders with `fxc.exe` from the
+Windows SDK. The build finds it on `PATH`, at `GPUI_FXC_PATH`, or in the
+default SDK 10.0.26100.0 folder. On macOS it compiles the Metal shaders with
+Xcode's `metal` tool.
+
 Each Windows ZIP contains `build-info.json` with component identities and file
 hashes. The builder verifies both the staged directory and the extracted ZIP;
 the installer verifies those hashes before copying anything into the app or WSL.
 These checks detect mismatched inputs and corruption. They do not promise
 byte-identical builds across different OS images or Rust toolchains.
 
-To package a cross-compiled Windows executable on Linux with PowerShell:
+`cargo xwin check --target x86_64-pc-windows-msvc` type-checks the Windows
+build from Linux. A cross-compiled release executable also needs `fxc.exe`,
+which xwin does not provide. Build the executable on Windows and package it on
+Linux with PowerShell:
 
 ```bash
-cargo xwin build --release --locked --target x86_64-pc-windows-msvc
-pwsh -NoProfile -File scripts/package-windows.ps1 -ApplicationBinaryPath target/x86_64-pc-windows-msvc/release/pudu-transcript.exe
+pwsh -NoProfile -File scripts/package-windows.ps1 -ApplicationBinaryPath path/to/pudu-transcript.exe
 ```
 
 Run the packaging tests without installing WSL or authenticating:
@@ -90,6 +115,10 @@ Run the packaging tests without installing WSL or authenticating:
 
 The package tests mock WSL and Windows shortcut APIs. A complete transcription
 on a real Windows machine remains a separate validation.
+
+The `Desktop checks` workflow also builds the release app on Windows and
+macOS, opens its window, and uploads a screenshot
+(`scripts/tests/smoke-desktop.ps1` and `scripts/tests/smoke-desktop.sh`).
 
 ## Build the Linux release archive
 
@@ -140,15 +169,28 @@ cargo build --release
 The unbundled executable is `target/release/pudu-transcript`. The portable
 Linux entry point is `dist/pudu-transcript-x86_64-linux/pudu-transcript`.
 
+The release profile optimizes for size with full LTO and strips symbols. In
+paired launches it started and switched views as fast as `opt-level = 3`, at
+under half the executable size. See
+[experiments/gpui/README.md](experiments/gpui/README.md) for the comparison and
+for the Dioxus benchmark that led to GPUI.
+
 ## Runtime behavior
 
-For URL sources, yt-dlp downloads one non-live item into a temporary folder.
-The app disables playlists and live streams, caps known-duration media at six
-hours, passes URLs without a shell, and removes downloaded media after use.
+Links are resolved before a run with `yt-dlp --flat-playlist`. A playlist
+link becomes one queue item per video, up to 200; a video link inside a
+playlist stays one video. Private and deleted entries are marked before the
+run. For each item, yt-dlp downloads one non-live video into a temporary
+folder. The app caps known-duration media at six hours, passes URLs without a
+shell, and removes downloaded media after use.
 
-Each job allocates a disposable named T4 runtime, uploads the media to `/content`,
-runs a Whisper transcription in the chosen language, downloads the `.txt` output, and releases
-the runtime. Temporary media is removed after successful and failed jobs.
+A queue allocates one disposable named T4 runtime and installs Whisper once.
+The model stays loaded in the Jupyter kernel between items. Each item uploads
+its media to `/content`, runs Whisper in the chosen language, downloads the
+`.txt` output, and removes its remote input. The next item downloads while the
+current one transcribes. A failed item does not stop the queue; a runtime
+failure fails the items still waiting. After a failed transcription the kernel
+restarts before the next item. The runtime is released when the queue ends.
 
 Only download content you are authorized to access.
 
@@ -156,14 +198,16 @@ Only download content you are authorized to access.
 
 Each external job process has a deadline and a cancellation token. Cancelling
 or closing the main window stops ongoing work, then attempts runtime cleanup
-with a separate 90-second budget. Allocation can run for up to 11 minutes
+with a separate 90-second budget. Allocation can run for up to 21 minutes
 before cancellation takes effect so the CLI can save the named session.
-The Colab CLI gets 150 seconds per request and one retry after a 10-second
-backoff. The request and backoff budget is 610 seconds, plus 50 seconds
-for the process to finish.
-Closing hides the window during cleanup; a cleanup failure brings it back with
-the runtime name and manual-release instructions. An OS kill or power loss
-cannot run this cleanup.
+The Colab CLI gets 300 seconds per request and one retry after a 10-second
+backoff; before retrying, it checks whether the first request was assigned.
+Colab can hold an assign request for minutes and answer once a T4 is ready,
+so a shorter timeout gives up on runtimes that are assigned later. The request
+and backoff budget is 1,210 seconds, plus 50 seconds for the process to finish.
+Closing the window during a run keeps it open until the runtime is released,
+then closes it. A cleanup failure keeps it open with the command for releasing
+the runtime manually. An OS kill or power loss cannot run this cleanup.
 
 Transcription gets three times the model's estimated processing time plus ten
 minutes, with an eight-hour fallback when duration is unavailable. Downloads

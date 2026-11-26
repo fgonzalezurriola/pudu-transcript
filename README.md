@@ -1,9 +1,12 @@
 # Pudu Transcript
 
-Pudu Transcript turns a local audio or video file, or a public media URL, into
-a text transcript. Choose the language spoken in the recording (Spanish by
-default, or any of Whisper's 100 languages), or let it detect the language. It
-uses a temporary Google Colab GPU and saves the transcript on your computer.
+Pudu Transcript turns audio and video files, public media links, and whole
+playlists into text transcripts. Choose the language spoken in the recording
+(Spanish by default, or any of Whisper's 100 languages), or let it detect the
+language. It uses a temporary Google Colab GPU and saves each transcript on
+your computer.
+
+![The queue transcribing two files and a playlist](docs/screenshots/queue.png)
 
 ## Install
 
@@ -11,7 +14,9 @@ Download the latest release for your system from [Releases](https://github.com/f
 
 ### Linux
 
-The Linux release supports x86_64.
+The Linux release supports x86_64 on Wayland or X11. The app draws its window
+with Vulkan, so it needs a graphics driver with Vulkan support, such as Mesa's
+`vulkan-radeon`, `vulkan-intel`, or `nvidia-utils`.
 
 Run the installer:
 
@@ -86,18 +91,27 @@ Restart your terminal if it was open during installation.
 The app uploads media to a temporary Google Colab session. Do not use it for
 private or sensitive files. Only download media you are allowed to access.
 
-## Open the transcript
+## Transcribe several files or links
 
-When the job shows **Transcript Ready**, select **Open transcript** to open the
-`.txt` file in your system's default text editor. Change the `.txt` file association
-in your operating system to choose a different editor.
+Add media under **Files** (choose files, drop files or folders on the window,
+or paste them with Ctrl+V) or paste links under **Links**, one per line. A
+playlist link adds each of its videos, up to 200. A video link that belongs to
+a playlist adds that video, with **Add whole playlist** beside it. Private or
+deleted videos are marked before the run starts.
 
-You can cancel a running transcription. Closing the window during a job also
-requests cancellation and waits for cleanup. If Colab cannot be released, the
-app reopens with instructions for releasing the runtime manually.
+Everything in the queue shares one Colab session: the GPU starts and Whisper
+installs once, and the next item downloads while the current one transcribes.
+You can skip or remove an item, retry the ones that failed, and cancel the
+whole queue. A failed item does not stop the rest.
 
-The saved file path is shown beside **Open transcript**. Existing files are
-preserved even if they appear while a transcription is running.
+Each transcript is saved as a `.txt` file beside its media file, or in your
+Downloads folder for links. Existing files are never overwritten; a new name
+gets a numeric suffix. Select **Open** to open a transcript in your default
+text editor, or **Show in folder** to find it.
+
+Closing the window during a run cancels it. The window stays open until the
+Colab session is released, then closes. If Colab cannot be released, it stays
+open and shows the command for releasing the runtime manually.
 
 ## Command line
 
@@ -111,6 +125,8 @@ pudu-transcript doctor                 # check the sidecars and Colab sign-in
 pudu-transcript transcribe entrevista.mp3            # Spanish; prints the transcript path
 pudu-transcript transcribe --language en lecture.m4a
 pudu-transcript transcribe --json --language auto 'https://www.youtube.com/watch?v=…'
+pudu-transcript transcribe a.mp3 b.m4a 'https://…'   # one Colab session for all three
+pudu-transcript transcribe --playlist 'https://www.youtube.com/playlist?list=…'
 pudu-transcript languages              # every value --language accepts
 pudu-transcript models                 # the transcription quality options
 ```
@@ -119,6 +135,10 @@ Whisper does not translate: pick the language actually spoken, or `auto`.
 Progress goes to stderr and the transcript path to stdout. `--json` prints one
 JSON event per line instead. Ctrl-C cancels the job and releases the Colab
 runtime.
+
+Several sources share one runtime. A playlist link needs `--playlist`;
+without it the command exits with code 2 and reports how many videos the
+playlist has. The exit code is 0 only when every source was transcribed.
 
 On Windows the executable has no console window, so read its output through a
 pipe or redirect, for example `pudu-transcript.exe --help | Out-String`.

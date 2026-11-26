@@ -1,9 +1,13 @@
 name: Release
 
+# A version tag builds and publishes a release. A push to a release/ branch
+# builds and uploads the same packages without publishing them.
 on:
   push:
     tags:
       - "v*"
+    branches:
+      - "release/**"
 
 permissions:
   contents: write
@@ -35,11 +39,12 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install --yes \
-            libwebkit2gtk-4.1-dev \
-            libxdo-dev \
-            libssl-dev \
-            libayatana-appindicator3-dev \
-            librsvg2-dev \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev \
+            libxcb1-dev \
+            libwayland-dev \
+            libfontconfig-dev \
+            libfreetype-dev \
             libarchive-tools
 
       - name: Cache Cargo files
@@ -162,6 +167,7 @@ jobs:
   publish:
     name: Publish release
     needs: [linux, macos, windows]
+    if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
       contents: write

@@ -8,15 +8,36 @@ use std::sync::{
 use std::thread;
 use std::time::{Duration, Instant};
 
+/// A cancellation request. A token made with [`Cancellation::child`] or
+/// [`Cancellation::joined`] is also requested when any token it links to is.
 #[derive(Clone, Debug, Default)]
-pub struct Cancellation(Arc<AtomicBool>);
+pub struct Cancellation {
+    own: Arc<AtomicBool>,
+    linked: Vec<Arc<AtomicBool>>,
+}
 
 impl Cancellation {
     pub fn cancel(&self) {
-        self.0.store(true, Ordering::SeqCst);
+        self.own.store(true, Ordering::SeqCst);
     }
     pub fn is_requested(&self) -> bool {
-        self.0.load(Ordering::SeqCst)
+        std::iter::once(&self.own)
+            .chain(&self.linked)
+            .any(|flag| flag.load(Ordering::SeqCst))
+    }
+    /// A token that can be cancelled on its own and follows this one.
+    pub fn child(&self) -> Self {
+        Self::default().joined(self)
+    }
+    /// A token requested when either token is, cancelled through `self`.
+    pub(super) fn joined(&self, other: &Self) -> Self {
+        let mut linked = self.linked.clone();
+        linked.push(Arc::clone(&other.own));
+        linked.extend(other.linked.iter().cloned());
+        Self {
+            own: Arc::clone(&self.own),
+            linked,
+        }
     }
     pub(super) fn check(&self) -> Result<(), String> {
         if self.is_requested() {
@@ -34,6 +55,17 @@ pub(super) fn run(
     input: Option<&str>,
     cancellation: &Cancellation,
     timeout: Duration,
+) -> Result<Output, String> {
+    run_keeping(command, input, cancellation, timeout, 64 * 1024)
+}
+
+/// Like [`run`], keeping up to `limit` trailing bytes of each output stream.
+pub(super) fn run_keeping(
+    command: &mut Command,
+    input: Option<&str>,
+    cancellation: &Cancellation,
+    timeout: Duration,
+    limit: u64,
 ) -> Result<Output, String> {
     cancellation.check()?;
     let mut stdout = tempfile::tempfile().map_err(|error| error.to_string())?;
@@ -99,14 +131,14 @@ pub(super) fn run(
     }
     Ok(Output {
         status: status?,
-        stdout: tail(&mut stdout)?,
-        stderr: tail(&mut stderr)?,
+        stdout: tail(&mut stdout, limit)?,
+        stderr: tail(&mut stderr, limit)?,
     })
 }
 
-fn tail(file: &mut File) -> Result<Vec<u8>, String> {
+fn tail(file: &mut File, limit: u64) -> Result<Vec<u8>, String> {
     let length = file.metadata().map_err(|error| error.to_string())?.len();
-    file.seek(SeekFrom::Start(length.saturating_sub(64 * 1024)))
+    file.seek(SeekFrom::Start(length.saturating_sub(limit)))
         .map_err(|error| error.to_string())?;
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes)
@@ -150,6 +182,23 @@ mod tests {
         if std::env::var_os("PUDU_TEST_SLEEP").is_some() {
             thread::sleep(Duration::from_secs(30));
         }
+    }
+
+    #[test]
+    fn linked_tokens_follow_their_parents_but_not_their_children() {
+        let queue = Cancellation::default();
+        let item = queue.child();
+        let stop = Cancellation::default();
+        let preparation = item.joined(&stop);
+        assert!(!preparation.is_requested());
+        stop.cancel();
+        assert!(preparation.is_requested());
+        assert!(!item.is_requested());
+        item.cancel();
+        assert!(!queue.is_requested());
+        let sibling = queue.child();
+        queue.cancel();
+        assert!(sibling.is_requested());
     }
 
     #[test]

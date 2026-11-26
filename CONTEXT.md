@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Pudu Transcript is a desktop application for turning one audio or video source into one plain-text transcript in its spoken language by running OpenAI Whisper on a disposable Google Colab GPU runtime.
+Pudu Transcript is a desktop application for turning audio or video sources into plain-text transcripts in their spoken language by running OpenAI Whisper on a disposable Google Colab GPU runtime.
 
 The application provides a one-click, headless Colab workflow. The user chooses a source, transcription language, and transcription quality; Pudu Transcript handles source preparation, runtime allocation, upload, transcription, transcript download, and cleanup.
 
@@ -12,19 +12,25 @@ The Rust application is the current source of truth for product behavior. `trans
 
 ### Pudu Transcript
 
-The desktop application and user-facing product. Pudu Transcript is implemented with Dioxus and keeps all UI state in memory.
+The desktop application and user-facing product. Pudu Transcript is implemented with GPUI and GPUI Component and keeps all UI state in memory. Versions up to 0.3 used Dioxus; `experiments/gpui/README.md` records the benchmark that led to the change.
 
 ### Command-line interface
 
-The same `pudu-transcript` binary run with a command (`transcribe`, `doctor`, `models`) instead of opening a window. It runs one transcription job per invocation with the same job runner as the desktop app, reports job events as progress text or newline-delimited JSON, and exits with a status code. It is meant for scripts and AI agents; `pudu-transcript --skill` prints the agent skill in `skills/pudu-transcript/SKILL.md`.
+The same `pudu-transcript` binary run with a command (`transcribe`, `doctor`, `models`) instead of opening a window. It runs one transcription job, or a queue when given several sources, with the same job runner as the desktop app, reports job events as progress text or newline-delimited JSON, and exits with a status code. It is meant for scripts and AI agents; `pudu-transcript --skill` prints the agent skill in `skills/pudu-transcript/SKILL.md`.
 
 A signal (SIGINT or SIGTERM) is a cancellation request. A second signal exits immediately and skips runtime cleanup.
 
 ### Transcription job
 
-One execution of the complete workflow for exactly one source and one Whisper model. A job is represented by `JobRequest` and produces either one transcript path or an error.
+One execution of the complete workflow for exactly one source and one Whisper model. A job is represented by `JobRequest`, or by one `QueueItem` of a queue, and produces either one transcript path or an error.
 
-Do not call this a batch: the current application processes one source per job.
+### Queue
+
+An ordered list of sources whose transcription jobs share one disposable runtime, represented by `QueueRequest` and run by `job::run_queue`. The runtime is allocated once, Whisper is installed once, and the loaded model stays in the Colab kernel for the next source. While one source transcribes, the next source is prepared locally, so at most two temporary downloads exist at a time.
+
+Each source keeps its own outcome. A source that fails or is skipped does not stop the queue. A runtime that cannot be allocated or prepared fails every source that has not finished. Cancelling the queue cancels every unfinished source and releases the runtime once.
+
+`job::run` is a queue of one source whose terminal events are reported after cleanup. The desktop app and `pudu-transcript transcribe` with several sources use queues. Do not call a queue a batch.
 
 ### Source
 
@@ -33,7 +39,11 @@ The media selected for a transcription job. There are two supported source kinds
 - **Local source** — an existing audio or video file selected from the computer.
 - **URL source** — one public HTTP or HTTPS media URL resolved and downloaded through yt-dlp.
 
-A URL source is not a playlist, live stream, or authenticated/private download workflow.
+A URL source is one video, not a playlist, live stream, or authenticated/private download workflow. A playlist link is expanded into one URL source per video before it is queued.
+
+### Link resolution
+
+Reading a link's metadata with yt-dlp, without downloading it, through `job::resolve_link`. A playlist link resolves to its first 200 videos with their titles and durations. A link to one video that also names a playlist, such as a YouTube watch link with `list=`, resolves to that video unless the whole playlist is requested. A playlist lists private and removed videos without a title; the desktop app resolves each untitled video on its own and marks those it cannot read before the run.
 
 ### Prepared input
 
@@ -47,7 +57,9 @@ The media downloaded for a URL source into a unique directory under the operatin
 
 ### Disposable runtime
 
-A named Google Colab runtime requested with a T4 GPU for one transcription job. Media is uploaded directly to `/content`; Google Drive is not mounted or used.
+A named Google Colab runtime requested with a T4 GPU for one queue, which may hold one transcription job. Media is uploaded directly to `/content`; Google Drive is not mounted or used.
+
+When a transcription is interrupted or fails, the kernel is restarted before the next source so it does not wait behind the old work.
 
 The Colab sidecar retries a timed-out allocation POST or a POST that returns HTTP 502, 503, or 504 once. It checks the same notebook for a late assignment before retrying. Allocation has an 11-minute process deadline and finishes before cancellation is honored.
 
@@ -135,18 +147,20 @@ The shell-readable contract in `packaging/distribution-manifest.sh` that defines
 
 ## Job workflow
 
-1. Validate and prepare the selected source.
-2. For a URL source, download one eligible media item with yt-dlp.
-3. Allocate a named Colab runtime with a T4 GPU.
-4. Upload the prepared input to `/content/pudu-transcript_input.<extension>`.
-5. Probe media duration when possible and emit an estimate.
-6. Install `openai-whisper` in the disposable runtime.
-7. Execute a generated Python script that requires CUDA and transcribes in the transcription language with FP16 enabled, then reports the language Whisper used.
-8. Write the remote transcript to `/content/pudu-transcript_transcript.txt`.
-9. Download the transcript to its collision-safe local destination.
-10. Stop the Colab runtime.
-11. Remove temporary URL media.
-12. Report `Complete` with the transcript path or `Failed` with a human-readable error.
+For each source of a queue, in order:
+
+1. Validate and prepare the source. For a URL source, download one eligible media item with yt-dlp. The next source is prepared while this one is transcribed.
+2. For the first prepared source only, allocate a named Colab runtime with a T4 GPU.
+3. Upload the prepared input to `/content/pudu-transcript_input-<index>.<extension>`.
+4. Probe media duration when possible and emit an estimate.
+5. For the first source only, install `openai-whisper` in the disposable runtime.
+6. Execute a generated Python script that requires CUDA, loads the model unless the kernel already holds it, transcribes in the transcription language with FP16 enabled, deletes the remote input, and reports the language Whisper used.
+7. Write the remote transcript to `/content/pudu-transcript_transcript-<index>.txt`.
+8. Download the transcript to its collision-safe local destination.
+9. Remove temporary URL media.
+10. Report `Complete` with the transcript path or `Failed` with a human-readable error.
+
+After the last source, stop the Colab runtime if it was allocated.
 
 ## URL-source rules
 
@@ -154,7 +168,7 @@ URL ingestion deliberately applies these restrictions:
 
 - Only complete `http://` or `https://` URLs are accepted.
 - User yt-dlp configuration is ignored.
-- Playlists are disabled.
+- A download takes one video. Playlists are expanded by link resolution, up to 200 videos per link, and the command-line interface requires `--playlist` to do so.
 - Live streams are rejected.
 - Known-duration media is capped at six hours.
 - The downloaded file is capped at 2 GiB.
@@ -167,8 +181,8 @@ URL ingestion deliberately applies these restrictions:
 - Media is uploaded to a temporary Google Colab session for processing.
 - The UI warns users not to submit sensitive, confidential, or personal media.
 - Colab authentication is a one-time external CLI operation performed with `colab whoami`.
-- A running job disables source, language, and model changes.
-- Only the latest eight activity log entries are shown in the compact log view.
+- A running queue disables language and model changes. The desktop app accepts new sources during a run; they wait for the next run.
+- The collapsible activity log keeps the latest 200 entries.
 - Missing required tools prevent a job from starting and surface setup guidance.
 
 ## Prototype boundaries
@@ -177,8 +191,7 @@ The following are intentionally outside the current domain:
 
 - Persistent job history or settings
 - Resume or retry after application exit
-- Multiple concurrent jobs
-- Batch transcription
+- Multiple concurrent jobs or runtimes
 - Multiple output formats or subtitle generation
 - Translating a transcript into another language
 - Editing or post-processing transcript content
@@ -189,7 +202,12 @@ The following are intentionally outside the current domain:
 
 ## Code map
 
-- `src/main.rs` — entry point; dispatches to the command-line interface or the desktop app. Also desktop presentation, source/model selection, in-memory job status, and event reduction.
+- `src/main.rs` — entry point; dispatches to the command-line interface or opens the GPUI window, with the app's icons and key bindings.
+- `src/queue.rs` — the desktop queue's state and event reduction.
+- `src/view.rs` — the desktop presentation: adding files and links, options, the queue, setup, and the activity log.
+- `src/theme.rs` — the light and dark colors applied over GPUI Component's theme.
+- `src/desktop.rs` — the native file chooser and labels shared by the view.
+- `experiments/gpui/` — the Dioxus and GPUI benchmark, its results, and the UI review scripts.
 - `src/cli.rs` — command-line interface: argument parsing, help text, progress and JSON event output, signal cancellation, and exit codes.
 - `skills/pudu-transcript/SKILL.md` — agent skill printed by `pudu-transcript --skill`.
 - `src/job/mod.rs` — the transcription-job interface and complete lifecycle orchestration.
@@ -197,7 +215,8 @@ The following are intentionally outside the current domain:
 - `src/job/source.rs` — internal local and URL source adapter, output naming, and temporary-download ownership.
 - `src/job/language.rs` — the transcription language and Whisper's language codes.
 - `src/job/tools.rs` — internal cross-platform sidecar discovery and availability checks.
-- `assets/main.css` — the single centered workflow's visual design and responsive behavior.
+- `assets/i18n/` — English and Spanish interface text.
+- `assets/icons/` — Lucide icons added to GPUI Component's set.
 - `transcripciones_mi.py` — historical Drive-based notebook workflow.
 - `scripts/package-sidecars.sh` — portable x86_64 Linux distribution with pinned sidecars.
 - `scripts/release-linux.sh` — self-contained x86_64 Linux release archive with pinned sidecars.
