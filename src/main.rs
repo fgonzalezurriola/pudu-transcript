@@ -14,8 +14,8 @@ use std::borrow::Cow;
 use std::process::ExitCode;
 
 use gpui::{
-    AppContext as _, Application, AssetSource, Bounds, KeyBinding, SharedString, WindowBounds,
-    WindowDecorations, WindowOptions, px, size,
+    App, AppContext as _, Application, AssetSource, Bounds, KeyBinding, Pixels, SharedString, Size,
+    WindowBounds, WindowDecorations, WindowOptions, px, size,
 };
 use gpui_component::{Root, TitleBar};
 use gpui_component_assets::Assets;
@@ -102,6 +102,19 @@ impl AssetSource for PuduAssets {
     }
 }
 
+/// 1040×720, or less on a small screen so the window clears the taskbar or
+/// dock. A 1366×768 laptop leaves about 720 px under the Windows taskbar.
+fn initial_size(cx: &App) -> Size<Pixels> {
+    let wanted = size(px(1040.), px(720.));
+    let Some(screen) = cx.primary_display().map(|display| display.bounds().size) else {
+        return wanted;
+    };
+    size(
+        wanted.width.min(screen.width - px(48.)).max(px(420.)),
+        wanted.height.min(screen.height - px(96.)).max(px(520.)),
+    )
+}
+
 fn main() -> ExitCode {
     match cli::run() {
         cli::Invocation::Exit(code) => code,
@@ -124,7 +137,7 @@ fn main() -> ExitCode {
                 let options = WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
                         None,
-                        size(px(1040.), px(720.)),
+                        initial_size(cx),
                         cx,
                     ))),
                     window_min_size: Some(size(px(420.), px(520.))),
