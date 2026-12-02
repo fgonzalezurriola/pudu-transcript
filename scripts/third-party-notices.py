@@ -75,7 +75,7 @@ def read(path):
 
 
 def host_target():
-    output = subprocess.run(["rustc", "-vV"], check=True, capture_output=True, text=True)
+    output = subprocess.run(["rustc", "-vV"], check=True, capture_output=True, text=True, encoding="utf-8")
     return next(line.split()[1] for line in output.stdout.splitlines() if line.startswith("host:"))
 
 
@@ -84,7 +84,7 @@ def rust(args):
     metadata = json.loads(subprocess.run(
         ["cargo", "metadata", "--format-version", "1", "--locked",
          "--filter-platform", target, "--manifest-path", str(ROOT / "Cargo.toml")],
-        check=True, capture_output=True, text=True,
+        check=True, capture_output=True, text=True, encoding="utf-8",
     ).stdout)
     packages = {package["id"]: package for package in metadata["packages"]}
     nodes = {node["id"]: node for node in metadata["resolve"]["nodes"]}
