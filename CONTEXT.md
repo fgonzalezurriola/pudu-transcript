@@ -6,7 +6,7 @@ Pudu Transcript is a desktop application for turning audio or video sources into
 
 The application provides a one-click, headless Colab workflow. The user chooses a source, transcription language, and transcription quality; Pudu Transcript handles source preparation, runtime allocation, upload, transcription, transcript download, and cleanup.
 
-The Rust application is the current source of truth for product behavior. `transcripciones_mi.py` is the historical Colab notebook workflow from which the desktop prototype evolved; it is reference material, not the active execution path.
+The Rust application is the source of truth for product behavior.
 
 ## Glossary
 
@@ -217,7 +217,6 @@ The following are intentionally outside the current domain:
 - `src/job/tools.rs` — internal cross-platform sidecar discovery and availability checks.
 - `assets/i18n/` — English and Spanish interface text.
 - `assets/icons/` — Lucide icons added to GPUI Component's set.
-- `transcripciones_mi.py` — historical Drive-based notebook workflow.
 - `scripts/package-sidecars.sh` — portable x86_64 Linux distribution with pinned sidecars.
 - `scripts/release-linux.sh` — self-contained x86_64 Linux release archive with pinned sidecars.
 - `scripts/package-macos.sh` — macOS `.app`, compressed DMG, and ZIP with pinned sidecars.
