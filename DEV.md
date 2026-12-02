@@ -56,6 +56,16 @@ The app resolves tools in this order:
 3. Development sidecars under `sidecars/<architecture>-linux`.
 4. The user's `PATH`.
 
+Every package also carries its license notices: `LICENSE`, `NOTICE` (each
+bundled program, its license and the revision its source comes from),
+`THIRD-PARTY-LICENSES` (the Rust crates linked into the app, from
+`cargo metadata` for the package's target), `COLAB-CLI-THIRD-PARTY-LICENSES`
+(the Python packages frozen into `colab`), and the upstream license files of
+the Colab CLI, yt-dlp and Deno. `scripts/third-party-notices.py` writes the
+generated ones. The yt-dlp executables include GPLv3+ code, so `NOTICE` points
+to the exact yt-dlp revision for its source. The Windows package reuses the
+Colab notices written by the Linux build, next to its `colab` sidecar.
+
 ## Build the macOS DMG
 
 Run this on macOS. It builds the app and pinned sidecars for the current

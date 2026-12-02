@@ -34,6 +34,9 @@ function Invoke-Native {
     if ($LASTEXITCODE -ne 0) { throw "$Program failed with exit code $LASTEXITCODE" }
 }
 
+if (-not (Test-Path "$ColabSidecarPath.third-party-licenses" -PathType Leaf)) {
+    throw "Falta '$ColabSidecarPath.third-party-licenses'. Ejecuta scripts/package-sidecars.sh en Linux."
+}
 if (-not (Test-Path $ColabSidecarPath -PathType Leaf)) {
     throw "No se encontró el sidecar Linux de Colab en '$ColabSidecarPath'. Ejecuta scripts/package-sidecars.sh en Linux o pasa -ColabSidecarPath."
 }
@@ -106,6 +109,14 @@ Copy-Item (Join-Path $ColabSource "LICENSE") (Join-Path $DistRoot "COLAB-CLI-LIC
 Copy-Item (Join-Path $YtDlpSource "LICENSE") (Join-Path $DistRoot "YT-DLP-LICENSE")
 Copy-Item (Join-Path $YtDlpSource "THIRD_PARTY_LICENSES.txt") (Join-Path $DistRoot "YT-DLP-THIRD-PARTY-LICENSES")
 Copy-Item (Join-Path $DenoBuild "LICENSE.md") (Join-Path $DistRoot "DENO-LICENSE")
+Copy-Item "$ColabSidecarPath.third-party-licenses" (Join-Path $DistRoot "COLAB-CLI-THIRD-PARTY-LICENSES")
+Copy-Item (Join-Path $Root "LICENSE") (Join-Path $DistRoot "LICENSE")
+Push-Location $Root
+try {
+    Invoke-Native uv run --no-project --python $Pins['PYTHON_BUILD_VERSION'] scripts/third-party-notices.py rust (Join-Path $DistRoot "THIRD-PARTY-LICENSES") --target x86_64-pc-windows-msvc
+    Invoke-Native uv run --no-project --python $Pins['PYTHON_BUILD_VERSION'] scripts/third-party-notices.py notice (Join-Path $DistRoot "NOTICE")
+}
+finally { Pop-Location }
 
 Write-WindowsPackageManifest -Directory $DistRoot -Pins $Pins -ColabBuild $ColabBuild
 Assert-WindowsPackage -Directory $DistRoot

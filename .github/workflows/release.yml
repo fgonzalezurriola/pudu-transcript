@@ -81,6 +81,7 @@ jobs:
           path: |
             sidecars/x86_64-linux/colab
             sidecars/x86_64-linux/colab.build.json
+            sidecars/x86_64-linux/colab.third-party-licenses
 
   macos:
     name: Build macOS release (${{ matrix.arch }})
@@ -135,6 +136,7 @@ jobs:
           New-Item -ItemType Directory -Force sidecars/x86_64-linux | Out-Null
           Copy-Item artifact/colab sidecars/x86_64-linux/colab
           Copy-Item artifact/colab.build.json sidecars/x86_64-linux/colab.build.json
+          Copy-Item artifact/colab.third-party-licenses sidecars/x86_64-linux/colab.third-party-licenses
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable

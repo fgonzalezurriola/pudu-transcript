@@ -65,6 +65,9 @@ uv pip install --python "$COLAB_BUILD/venv/bin/python" --require-hashes -r "$ROO
 install -m 755 "$COLAB_BUILD/dist/colab" "$SIDECAR_ROOT/colab"
 "$COLAB_BUILD/venv/bin/python" "$ROOT/scripts/write-colab-manifest.py" \
   "$SIDECAR_ROOT/colab" "$SOURCE_ROOT/google-colab-cli"
+COLAB_SITE="$("$COLAB_BUILD/venv/bin/python" -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')"
+"$COLAB_BUILD/venv/bin/python" "$ROOT/scripts/third-party-notices.py" python \
+  "$COLAB_SITE" "$SIDECAR_ROOT/colab.third-party-licenses"
 
 YT_BUILD="$BUILD_ROOT/yt-dlp"
 rm -rf "$YT_BUILD"
@@ -106,5 +109,9 @@ cp "$SOURCE_ROOT/google-colab-cli/LICENSE" "$DIST_ROOT/COLAB-CLI-LICENSE"
 cp "$SOURCE_ROOT/yt-dlp/LICENSE" "$DIST_ROOT/YT-DLP-LICENSE"
 cp "$SOURCE_ROOT/yt-dlp/THIRD_PARTY_LICENSES.txt" "$DIST_ROOT/YT-DLP-THIRD-PARTY-LICENSES"
 cp "$DENO_BUILD/LICENSE.md" "$DIST_ROOT/DENO-LICENSE"
+cp "$SIDECAR_ROOT/colab.third-party-licenses" "$DIST_ROOT/COLAB-CLI-THIRD-PARTY-LICENSES"
+cp "$ROOT/LICENSE" "$DIST_ROOT/LICENSE"
+"$COLAB_BUILD/venv/bin/python" "$ROOT/scripts/third-party-notices.py" rust "$DIST_ROOT/THIRD-PARTY-LICENSES"
+"$COLAB_BUILD/venv/bin/python" "$ROOT/scripts/third-party-notices.py" notice "$DIST_ROOT/NOTICE"
 
 echo "Packaged Pudu Transcript at: $DIST_ROOT"

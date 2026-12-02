@@ -24,7 +24,11 @@ for license_file in \
     COLAB-CLI-LICENSE \
     YT-DLP-LICENSE \
     YT-DLP-THIRD-PARTY-LICENSES \
-    DENO-LICENSE; do
+    DENO-LICENSE \
+    LICENSE \
+    NOTICE \
+    THIRD-PARTY-LICENSES \
+    COLAB-CLI-THIRD-PARTY-LICENSES; do
     printf 'license\n' > "$PACKAGE_ROOT/$license_file"
 done
 tar -C "$TEST_ROOT" -czf "$RELEASE_ROOT/$PUDU_LINUX_ARCHIVE" "$PUDU_LINUX_PACKAGE"

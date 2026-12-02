@@ -75,6 +75,9 @@ uv pip install --python "$COLAB_BUILD/venv/bin/python" --require-hashes -r "$ROO
   --specpath "$COLAB_BUILD" \
   "$ROOT/packaging/colab_entry.py"
 install -m 755 "$COLAB_BUILD/dist/colab" "$SIDECAR_ROOT/colab"
+COLAB_SITE="$("$COLAB_BUILD/venv/bin/python" -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')"
+"$COLAB_BUILD/venv/bin/python" "$ROOT/scripts/third-party-notices.py" python \
+  "$COLAB_SITE" "$COLAB_BUILD/third-party-licenses"
 
 YT_BUILD="$BUILD_ROOT/yt-dlp"
 rm -rf "$YT_BUILD"
@@ -119,6 +122,12 @@ cp "$SOURCE_ROOT/yt-dlp/LICENSE" "$APP_ROOT/Contents/Resources/YT-DLP-LICENSE"
 cp "$SOURCE_ROOT/yt-dlp/THIRD_PARTY_LICENSES.txt" \
   "$APP_ROOT/Contents/Resources/YT-DLP-THIRD-PARTY-LICENSES"
 cp "$DENO_BUILD/LICENSE.md" "$APP_ROOT/Contents/Resources/DENO-LICENSE"
+cp "$COLAB_BUILD/third-party-licenses" \
+  "$APP_ROOT/Contents/Resources/COLAB-CLI-THIRD-PARTY-LICENSES"
+cp "$ROOT/LICENSE" "$APP_ROOT/Contents/Resources/LICENSE"
+"$COLAB_BUILD/venv/bin/python" "$ROOT/scripts/third-party-notices.py" rust \
+  "$APP_ROOT/Contents/Resources/THIRD-PARTY-LICENSES"
+"$COLAB_BUILD/venv/bin/python" "$ROOT/scripts/third-party-notices.py" notice "$APP_ROOT/Contents/Resources/NOTICE"
 
 if [[ -n "${MACOS_SIGNING_IDENTITY:-}" ]]; then
   codesign --deep --force --options runtime \

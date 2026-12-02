@@ -91,7 +91,11 @@ for license_file in \
     COLAB-CLI-LICENSE \
     YT-DLP-LICENSE \
     YT-DLP-THIRD-PARTY-LICENSES \
-    DENO-LICENSE; do
+    DENO-LICENSE \
+    LICENSE \
+    NOTICE \
+    THIRD-PARTY-LICENSES \
+    COLAB-CLI-THIRD-PARTY-LICENSES; do
     install -m 644 "$PACKAGE_DIR/$license_file" "$INSTALL_DIR/$license_file"
 done
 

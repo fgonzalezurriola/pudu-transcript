@@ -42,7 +42,8 @@ for sidecar in $PUDU_LINUX_SIDECARS; do
 done
 
 install -m 644 "$ROOT/logo.png" "$INSTALL_LIB/logo.png"
-for license_file in COLAB-CLI-LICENSE YT-DLP-LICENSE YT-DLP-THIRD-PARTY-LICENSES DENO-LICENSE; do
+for license_file in COLAB-CLI-LICENSE YT-DLP-LICENSE YT-DLP-THIRD-PARTY-LICENSES DENO-LICENSE \
+    LICENSE NOTICE THIRD-PARTY-LICENSES COLAB-CLI-THIRD-PARTY-LICENSES; do
     if [[ -f "$DIST_ROOT/$license_file" ]]; then
         install -m 644 "$DIST_ROOT/$license_file" "$INSTALL_LIB/$license_file"
     fi
