@@ -214,3 +214,22 @@ minutes, with an eight-hour fallback when duration is unavailable. Downloads
 land in a temporary file next to the destination, then publish exclusively.
 A destination created during processing receives a new numeric suffix rather
 than being overwritten. URL titles keep dots in the original filename.
+
+## Live Colab checks
+
+Colab T4s are scarce and every allocation spends the account's GPU quota, so
+the automated checks never take one: the Rust tests use a fake `colab`, CI
+uses none, and `experiments/gpui/ui_review.py` runs only its offline
+scenarios unless `live-colab` is named.
+
+Before a release, use at most two live allocations:
+
+1. One `ui_review.py ... live-colab --audio <recording>` run, which queues a
+   local recording and a link on one runtime with *Detect automatically*.
+2. Only if the CLI or the Colab adapter changed, one
+   `pudu-transcript transcribe --json <file> <file>` run.
+
+Run them one at a time. Do not retry a failed allocation in a loop: run
+`colab sessions` first, release any session left behind, and record the
+attempt in `.scratch/colab-gpu-allocation/`. Use the fakes for everything
+else, including failures, cancellation and closing the window.

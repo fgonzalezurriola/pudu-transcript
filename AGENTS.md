@@ -13,3 +13,7 @@ Use the default five-role Matt Pocock triage vocabulary. See `docs/agents/triage
 ### Domain docs
 
 This repository uses a single-context domain documentation layout. See `docs/agents/domain.md`.
+
+## Testing
+
+Do not allocate Colab GPUs in tests. Use the fakes; a release gets at most two live Colab runs, as described in `DEV.md` under "Live Colab checks".

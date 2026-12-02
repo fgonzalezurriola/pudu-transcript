@@ -337,12 +337,20 @@ SCENARIOS = {
     "paste": scenario_paste,
 }
 
+# Scenarios that need nothing beyond the release build, Sway and the mock
+# sidecars. native needs Nautilus and a portal; live-links needs the network;
+# live-colab takes a Colab T4, which is scarce, so it only runs when named.
+OFFLINE = ["empty", "queue", "failures", "paste", "close"]
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
     parser.add_argument("output", type=Path)
-    parser.add_argument("scenarios", nargs="*", default=list(SCENARIOS))
+    parser.add_argument(
+        "scenarios", nargs="*", default=OFFLINE, choices=list(SCENARIOS),
+        help="Offline scenarios by default; name live-colab to use a Colab GPU",
+    )
     parser.add_argument("--sway", default="sway")
     parser.add_argument("--pointer", type=Path, default=Path("target/bench-pointer"))
     parser.add_argument("--drm", default="/dev/dri/renderD128")
