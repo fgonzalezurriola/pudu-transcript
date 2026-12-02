@@ -1,13 +1,15 @@
 name: Release
 
 # A version tag builds and publishes a release. A push to a release/ branch
-# builds and uploads the same packages without publishing them.
+# builds and uploads the same packages without publishing them. A manual run
+# does the same for the chosen ref, so a tag ref publishes.
 on:
   push:
     tags:
       - "v*"
     branches:
       - "release/**"
+  workflow_dispatch:
 
 permissions:
   contents: write
